@@ -1,9 +1,13 @@
+import uuid
+from datetime import datetime, timezone
+
 import structlog
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+from app.exceptions import NotFoundError
 from app.middleware.auth_middleware import get_current_user
 from app.models.loop_request import LoopRequest
 from app.models.user import User
@@ -14,7 +18,9 @@ from app.schemas.loop_request import (
     LoopRequestStatus,
     LoopRequestType,
 )
-from app.services import loop_request_notifications, loop_request_quota_service
+from app.services import (
+    loop_request_notifications, loop_request_quota_service, notification_service,
+)
 from app.tasks.notification_tasks import send_loop_request_admin_notification
 
 log = structlog.get_logger()
@@ -132,7 +138,7 @@ async def list_my_loop_requests(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    filters = [LoopRequest.user_id == user.id]
+    filters = [LoopRequest.user_id == user.id, LoopRequest.deleted_at.is_(None)]
     if request_type is not None:
         filters.append(LoopRequest.request_type == request_type)
     if status_filter is not None:
@@ -158,3 +164,58 @@ async def list_my_loop_requests(
             for row in rows.all()
         ],
     })
+
+
+@router.delete(
+    "/{loop_request_id}",
+    summary="Delete one of your loop or stems requests",
+    description=(
+        "Withdraws a request the caller submitted, in any status. It disappears "
+        "from GET /loop-requests and from the admin queue, and the in-app "
+        "notifications about it are removed with it.\n\n"
+        "Deleting does **not** give back this month's allowance: a request "
+        "counts from the moment it is submitted, so GET /loop-requests/quota "
+        "reports the same `used` before and after.\n\n"
+        "Answers 404 for a request that does not exist, belongs to someone "
+        "else, or was already deleted."
+    ),
+    responses={
+        200: {"description": "Request deleted"},
+        401: {"description": "Authentication required"},
+        404: {"description": "No such request for this user"},
+    },
+)
+async def delete_my_loop_request(
+    loop_request_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    loop_request = await db.get(LoopRequest, loop_request_id)
+    # Someone else's request reads exactly like a missing one, so ids cannot be
+    # probed for.
+    if (
+        loop_request is None
+        or loop_request.user_id != user.id
+        or loop_request.deleted_at is not None
+    ):
+        raise NotFoundError("Loop request not found")
+
+    was_waiting = loop_request.status == "new"
+    loop_request.deleted_at = datetime.now(timezone.utc)
+    removed = await notification_service.remove_for_loop_request(
+        db, user.id, loop_request.id
+    )
+    await db.commit()
+
+    # Only a request still in "new" was counted on the admin badge.
+    if was_waiting:
+        await loop_request_notifications.publish_changed()
+    if removed:
+        await notification_service.announce_changed(user.id)
+
+    log.info(
+        "loop_request.deleted_by_requester",
+        loop_request_id=str(loop_request_id),
+        status=loop_request.status,
+    )
+    return success(data={"id": str(loop_request_id)}, message="Loop request deleted")

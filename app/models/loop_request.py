@@ -57,3 +57,10 @@ class LoopRequest(Base):
     # have this one", "someone asked for it last week". Null when the canned
     # copy for the status says everything that needs saying.
     admin_response: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set when the requester withdraws the request. The row stays so it still
+    # counts against that month's allowance — deleting it outright would hand
+    # the request back and let a free account submit, delete and resubmit.
+    # Hidden from the requester and from the admin queue once set.
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

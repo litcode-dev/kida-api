@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 import structlog
 from redis.asyncio import Redis
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -83,6 +83,30 @@ async def announce(notification: Notification) -> None:
         notification.user_id,
         {"kind": _KIND_CREATED, "notification_id": str(notification.id)},
     )
+
+
+async def remove_for_loop_request(
+    db: AsyncSession, user_id: uuid.UUID, loop_request_id: uuid.UUID
+) -> int:
+    """Stage removal of the notices about one request, in the caller's transaction.
+
+    Used when the requester withdraws it: a notice left behind would open a
+    request that is no longer there. Call ``announce_changed`` after commit if
+    this removed anything.
+    """
+    result = await db.execute(
+        delete(Notification).where(
+            Notification.user_id == user_id,
+            Notification.type == TYPE_LOOP_REQUEST_STATUS,
+            Notification.data["loop_request_id"].astext == str(loop_request_id),
+        )
+    )
+    return result.rowcount
+
+
+async def announce_changed(user_id: uuid.UUID) -> None:
+    """The user's list or unread count changed without a new notification."""
+    await _publish(user_id, {"kind": _KIND_CHANGED})
 
 
 async def mark_read(db: AsyncSession, user_id: uuid.UUID, notification_id: uuid.UUID) -> Notification | None:

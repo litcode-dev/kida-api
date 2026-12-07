@@ -65,7 +65,9 @@ async def publish_changed() -> None:
 
 async def count_new(db: AsyncSession) -> int:
     return await db.scalar(
-        select(func.count()).select_from(LoopRequest).where(LoopRequest.status == "new")
+        select(func.count())
+        .select_from(LoopRequest)
+        .where(LoopRequest.status == "new", LoopRequest.deleted_at.is_(None))
     )
 
 
@@ -104,7 +106,7 @@ async def message_for(db: AsyncSession, raw: str) -> dict | None:
         await db.execute(
             select(LoopRequest, User.full_name, User.email)
             .outerjoin(User, User.id == LoopRequest.user_id)
-            .where(LoopRequest.id == loop_request_id)
+            .where(LoopRequest.id == loop_request_id, LoopRequest.deleted_at.is_(None))
         )
     ).first()
     if row is None:

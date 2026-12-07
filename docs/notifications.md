@@ -33,6 +33,14 @@ The `data` on the notification and on the push payload is
 `{type: "loop_request_status", loop_request_id, status, request_type}`; the
 push adds `notification_id` so a tap can mark it read.
 
+## When a requester deletes a request
+
+`DELETE /api/v1/loop-requests/{id}` (the requester's own, any status) also
+removes the in-app notifications about that request and sends
+`notifications.count` to the requester's sockets. If the request was still
+`new`, admin sockets get a fresh `loop_requests.count`. The row is kept with
+`deleted_at` set, so it still counts against the month's free allowance.
+
 ## User endpoints
 
 All require the usual Bearer token.

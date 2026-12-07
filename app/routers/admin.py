@@ -1438,7 +1438,8 @@ async def list_loop_requests(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(require_admin),
 ):
-    filters = []
+    # A request its requester withdrew is no longer in the queue.
+    filters = [LoopRequest.deleted_at.is_(None)]
     if status is not None:
         filters.append(LoopRequest.status == status)
     if request_type is not None:
@@ -1508,7 +1509,7 @@ async def update_loop_request_status(
     _: User = Depends(require_admin),
 ):
     loop_request = await db.get(LoopRequest, loop_request_id)
-    if not loop_request:
+    if not loop_request or loop_request.deleted_at is not None:
         raise NotFoundError("Loop request not found")
 
     # Re-setting the status a request already holds is not a move, so the
