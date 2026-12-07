@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -27,6 +27,10 @@ PRESIGN_TTL_SECONDS = 300
 # to for a while, so they outlive the redirect's 5 minutes.
 PUBLIC_LINK_TTL_SECONDS = 3600
 RESEND_COOLDOWN_MINUTES = 15
+# A request whose email has not gone out yet still holds off a repeat for this
+# long, so double-clicking does not queue two emails. Kept short so a send that
+# failed outright frees the address quickly.
+SEND_IN_FLIGHT_MINUTES = 2
 
 OS_LABELS = {
     "macos": "macOS", "windows": "Windows", "linux": "Linux",
@@ -181,13 +185,28 @@ async def _find_app(db: AsyncSession, name: str, os: str) -> DesktopApp:
 
 
 async def _recently_emailed(db: AsyncSession, email: str) -> bool:
-    cutoff = datetime.now(timezone.utc) - timedelta(minutes=RESEND_COOLDOWN_MINUTES)
+    """Whether this address got a link email lately, or one is on its way.
+
+    Only an email the provider accepted (``emailed_at`` set) counts for the
+    full cooldown. A request saved as fulfilled whose email then failed must
+    not block a retry: that is how a crashed send left people with "Download
+    link sent" and no way to get the link for 15 minutes.
+    """
+    now = datetime.now(timezone.utc)
+    sent_cutoff = now - timedelta(minutes=RESEND_COOLDOWN_MINUTES)
+    in_flight_cutoff = now - timedelta(minutes=SEND_IN_FLIGHT_MINUTES)
     recent = await db.scalar(
         select(AppDownloadRequest.id)
         .where(
             AppDownloadRequest.email == email,
-            AppDownloadRequest.status == STATUS_FULFILLED,
-            AppDownloadRequest.created_at >= cutoff,
+            or_(
+                AppDownloadRequest.emailed_at >= sent_cutoff,
+                and_(
+                    AppDownloadRequest.emailed_at.is_(None),
+                    AppDownloadRequest.status == STATUS_FULFILLED,
+                    AppDownloadRequest.created_at >= in_flight_cutoff,
+                ),
+            ),
         )
         .limit(1)
     )
@@ -197,8 +216,8 @@ async def _recently_emailed(db: AsyncSession, email: str) -> bool:
 async def create_request(db: AsyncSession, email: str, os: str) -> AppDownloadRequest | None:
     """Persist a free download request for the default installer.
 
-    Returns None (creating nothing) when this email already requested a link
-    within the last RESEND_COOLDOWN_MINUTES — this throttles per-recipient email
+    Returns None (creating nothing) when this email was sent a link within the
+    last RESEND_COOLDOWN_MINUTES, or one is still being sent — this throttles per-recipient email
     so the public endpoint cannot be used to email-bomb a victim.
     """
     result = await request_download(db, email, os)
@@ -360,6 +379,12 @@ async def fulfill_paid_request(
 def build_download_link(token: str) -> str:
     base = get_settings().api_base_url.rstrip("/")
     return f"{base}/api/v1/app/download/{token}"
+
+
+async def mark_emailed(db: AsyncSession, req: AppDownloadRequest) -> None:
+    """Record that the link email went out; this starts the resend cooldown."""
+    req.emailed_at = datetime.now(timezone.utc)
+    await db.commit()
 
 
 def display_name(req: AppDownloadRequest) -> str:

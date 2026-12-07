@@ -23,6 +23,10 @@ class AppDownloadRequest(Base):
     # Null while a paid request waits on its payment: the 3-day window starts
     # when the link is emailed, not when checkout was opened.
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When the link email was actually accepted by the mail provider. Null
+    # until then, including when the send failed, so the resend cooldown only
+    # counts emails that really went out.
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_redeemed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

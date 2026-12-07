@@ -38,7 +38,8 @@ async def list_apps(db: AsyncSession = Depends(get_db)):
         "Public endpoint. Submit an email address, operating system and optionally "
         "an `app_name` published by an admin (e.g. `Toniq` with `os` = `linux`).\n\n"
         "- **Free app, Android or iOS** (or no `app_name`): a download link is emailed straight "
-        "away. It expires after 3 days.\n"
+        "away. It expires after 3 days. If a link was already sent to this address in the "
+        "last 15 minutes, no new email goes out and `link_sent` is `false`.\n"
         "- **Paid app on macOS, Windows or Linux**: the response carries `checkout_url`. Once the payment "
         "succeeds a download link, valid for 3 days, is emailed."
     ),
@@ -79,8 +80,21 @@ async def request_download(
             data=data,
         )
 
-    if result.request is not None:
-        send_app_download_email.delay(str(result.request.id))
+    if result.request is None:
+        # Held back by the per-address cooldown: say so, rather than claim a
+        # new email is on its way and leave the user waiting for nothing.
+        data["link_sent"] = False
+        return success(
+            message=(
+                "A download link was already sent to this address in the last "
+                f"{app_download_service.RESEND_COOLDOWN_MINUTES} minutes. Check your "
+                "inbox and spam folder, or try again later."
+            ),
+            data=data,
+        )
+
+    send_app_download_email.delay(str(result.request.id))
+    data["link_sent"] = True
     return success(message="Download link sent", data=data)
 
 

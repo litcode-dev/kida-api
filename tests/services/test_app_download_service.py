@@ -70,3 +70,40 @@ async def test_create_request_throttles_repeat_email(db_session):
         .where(AppDownloadRequest.email == "dup@test.com")
     )
     assert count == 1
+
+
+async def _age(db_session, req, minutes, emailed=False):
+    """Pretend ``req`` was created ``minutes`` ago, and emailed then if asked."""
+    when = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    req.created_at = when
+    req.emailed_at = when if emailed else None
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_failed_send_does_not_hold_off_a_retry(db_session):
+    # Saved as fulfilled, but the email never went out (emailed_at is null).
+    first = await app_download_service.create_request(db_session, "failed@test.com", "macos")
+    await _age(db_session, first, minutes=5)
+
+    second = await app_download_service.create_request(db_session, "failed@test.com", "macos")
+    assert second is not None
+
+
+@pytest.mark.asyncio
+async def test_sent_email_holds_off_a_repeat_for_the_cooldown(db_session):
+    first = await app_download_service.create_request(db_session, "sent@test.com", "macos")
+    await _age(db_session, first, minutes=10, emailed=True)
+    assert await app_download_service.create_request(db_session, "sent@test.com", "macos") is None
+
+    await _age(db_session, first, minutes=16, emailed=True)
+    assert await app_download_service.create_request(db_session, "sent@test.com", "macos") is not None
+
+
+@pytest.mark.asyncio
+async def test_mark_emailed_stamps_the_request(db_session):
+    req = await app_download_service.create_request(db_session, "stamp@test.com", "macos")
+    assert req.emailed_at is None
+    await app_download_service.mark_emailed(db_session, req)
+    await db_session.refresh(req)
+    assert req.emailed_at is not None

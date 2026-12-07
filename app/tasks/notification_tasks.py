@@ -530,12 +530,25 @@ def send_new_loop_notification(loop_id: str):
     asyncio.run(_run())
 
 
-@celery_app.task
-def send_app_download_email(request_id: str):
-    """Email the desktop-app download link for a previously created request."""
-    log.info("app_download_email.task_started", request_id=request_id)
+# Delays between attempts at a link email the provider refused or could not
+# be reached for: about 7 minutes in all before giving up.
+APP_DOWNLOAD_EMAIL_RETRY_DELAYS = (30, 120, 300)
 
-    async def _run():
+
+@celery_app.task(bind=True, max_retries=len(APP_DOWNLOAD_EMAIL_RETRY_DELAYS))
+def send_app_download_email(self, request_id: str):
+    """Email the desktop-app download link for a previously created request.
+
+    send_email reports failure by returning False rather than raising, so the
+    result is checked here: a failed send is retried, and only a send the
+    provider accepted is stamped as emailed (which starts the resend
+    cooldown). A request already stamped is not emailed again, so a retry or a
+    redelivered task cannot send the link twice.
+    """
+    log.info("app_download_email.task_started", request_id=request_id,
+             attempt=self.request.retries + 1)
+
+    async def _run() -> bool:
         from app.database import AsyncSessionLocal
         from app.models.app_download_request import AppDownloadRequest
         from app.services import app_download_service
@@ -546,26 +559,44 @@ def send_app_download_email(request_id: str):
             req = await db.get(AppDownloadRequest, uuid.UUID(request_id))
             if not req:
                 log.warning("app_download_email.request_not_found", request_id=request_id)
-                return
+                return True
 
             if req.expires_at is None:
                 # A paid request whose payment has not been confirmed.
                 log.warning("app_download_email.not_fulfilled", request_id=request_id)
-                return
+                return True
+
+            if req.emailed_at is not None:
+                log.info("app_download_email.already_sent", request_id=request_id)
+                return True
 
             link = app_download_service.build_download_link(req.token)
             os_label = app_download_service.OS_LABELS.get(req.os, req.os)
             app_name = app_download_service.display_name(req)
             log.info("app_download_email.sending", request_id=request_id, email=req.email)
-            await send_email(
+            delivered = await send_email(
                 to=req.email,
                 subject=f"Your {app_name} download link for {os_label}",
                 html=app_download_html(os_label, link, req.expires_at, app_name),
                 text=app_download_text(os_label, link, req.expires_at, app_name),
             )
+            if not delivered:
+                return False
+            await app_download_service.mark_emailed(db, req)
             log.info("app_download_email.done", request_id=request_id, email=req.email)
+            return True
 
-    asyncio.run(_run())
+    if asyncio.run(_run()):
+        return
+
+    attempt = self.request.retries
+    if attempt >= len(APP_DOWNLOAD_EMAIL_RETRY_DELAYS):
+        log.error("app_download_email.gave_up", request_id=request_id, attempts=attempt + 1)
+        return
+    delay = APP_DOWNLOAD_EMAIL_RETRY_DELAYS[attempt]
+    log.warning("app_download_email.retrying", request_id=request_id,
+                attempt=attempt + 1, retry_in_seconds=delay)
+    raise self.retry(countdown=delay)
 
 
 @celery_app.task

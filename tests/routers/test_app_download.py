@@ -98,5 +98,9 @@ async def test_request_download_throttles_repeat_email(client, monkeypatch):
     )
     assert first.status_code == 200
     assert second.status_code == 200
-    assert second.json() == first.json()   # identical generic response, no enumeration
+    assert first.json()["data"]["link_sent"] is True
+    assert first.json()["message"] == "Download link sent"
+    # The repeat says no new email went out, rather than claiming one did.
+    assert second.json()["data"]["link_sent"] is False
+    assert "already sent" in second.json()["message"]
     assert mock_task.delay.call_count == 1  # enqueued only once
