@@ -1364,11 +1364,30 @@ def newsletter_subscribe_text(email: str) -> str:
     )
 
 
+def _other_builds_html(other_links: list[tuple[str, str]] | None) -> str:
+    """'Also available for' links to an app's other desktop builds."""
+    if not other_links:
+        return ""
+    items = " &nbsp;&middot;&nbsp; ".join(
+        f'<a href="{_escape_html(link, quote=True)}" style="color:#0a0a0a;font-weight:700;'
+        f'text-decoration:underline;">{_escape_html(label)}</a>'
+        for label, link in other_links
+    )
+    return f"""
+        <p style="margin:24px 0 0 0;font-size:14px;line-height:1.6;color:#333;">
+          Also available for: {items}
+        </p>"""
+
+
 def app_download_html(
-    os_label: str, link: str, expires_at: datetime, app_name: str = "Kida"
+    os_label: str, link: str, expires_at: datetime, app_name: str = "Kida",
+    other_links: list[tuple[str, str]] | None = None,
 ) -> str:
+    """``other_links`` are (OS label, link) pairs for the app's other desktop
+    builds, which the same link covers."""
     app_name = _escape_html(app_name)
     expires = expires_at.strftime("%b %d, %Y")
+    others = _other_builds_html(other_links)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -1397,7 +1416,7 @@ def app_download_html(
                   font-size:14px;font-weight:700;text-decoration:none;border-radius:4px;
                   letter-spacing:0.02em;">
           Download {app_name} &rarr;
-        </a>
+        </a>{others}
         <p style="margin:24px 0 0 0;font-size:12px;line-height:1.6;color:#777;">
           If the button doesn't work, paste this link into your browser:<br>{link}
         </p>
@@ -1413,12 +1432,17 @@ def app_download_html(
 
 
 def app_download_text(
-    os_label: str, link: str, expires_at: datetime, app_name: str = "Kida"
+    os_label: str, link: str, expires_at: datetime, app_name: str = "Kida",
+    other_links: list[tuple[str, str]] | None = None,
 ) -> str:
     expires = expires_at.strftime("%b %d, %Y")
+    others = "".join(f"{label}: {other}\n" for label, other in (other_links or []))
+    if others:
+        others = f"Also available for:\n{others}\n"
     return (
         f"Download {app_name} for {os_label}\n\n"
         f"Here's your download link for {app_name}:\n{link}\n\n"
+        f"{others}"
         f"This link expires on {expires}."
         + _text_footer()
     )

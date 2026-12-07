@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.middleware.rate_limit import limiter
-from app.schemas.app_download import AppDownloadRequestBody, DesktopAppPublic
+from app.schemas.app_download import AppDownloadRequestBody, AppOS, DesktopAppPublic
 from app.schemas.common import success
 from app.services import app_download_service
 from app.tasks.notification_tasks import send_app_download_email
@@ -41,7 +41,9 @@ async def list_apps(db: AsyncSession = Depends(get_db)):
         "away. It expires after 3 days. If a link was already sent to this address in the "
         "last 15 minutes, no new email goes out and `link_sent` is `false`.\n"
         "- **Paid app on macOS, Windows or Linux**: the response carries `checkout_url`. Once the payment "
-        "succeeds a download link, valid for 3 days, is emailed."
+        "succeeds a download link, valid for 3 days, is emailed.\n\n"
+        "For a macOS, Windows or Linux request the email also links the app's other "
+        "desktop builds that are available, through the same token."
     ),
     responses={
         200: {"description": "Download link sent, or checkout started for a paid app"},
@@ -108,10 +110,21 @@ async def request_download(
     responses={
         302: {"description": "Redirect to the installer download"},
         402: {"description": "Payment for this download has not been completed"},
-        404: {"description": "Unknown download link"},
+        404: {"description": "Unknown download link, or it does not cover the `os` asked for"},
         410: {"description": "Download link has expired, or the app was removed"},
     },
 )
-async def redeem_download(token: str, db: AsyncSession = Depends(get_db)):
-    url = await app_download_service.redeem(db, token)
+async def redeem_download(
+    token: str,
+    os: AppOS | None = Query(
+        default=None,
+        description=(
+            "Desktop build to download: `macos`, `windows` or `linux`. A link for "
+            "one desktop build covers the app's other desktop builds too. Omit it "
+            "for the build that was requested."
+        ),
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    url = await app_download_service.redeem(db, token, os)
     return RedirectResponse(url, status_code=302)

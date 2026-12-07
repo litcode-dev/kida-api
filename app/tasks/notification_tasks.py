@@ -570,15 +570,22 @@ def send_app_download_email(self, request_id: str):
                 log.info("app_download_email.already_sent", request_id=request_id)
                 return True
 
+            labels = app_download_service.OS_LABELS
             link = app_download_service.build_download_link(req.token)
-            os_label = app_download_service.OS_LABELS.get(req.os, req.os)
+            os_label = labels.get(req.os, req.os)
+            # The app's other desktop builds, which the same token covers.
+            other_links = [
+                (labels.get(os, os), app_download_service.build_download_link(req.token, os))
+                for os in app_download_service.platforms_for(req)[1:]
+            ]
             app_name = app_download_service.display_name(req)
-            log.info("app_download_email.sending", request_id=request_id, email=req.email)
+            log.info("app_download_email.sending", request_id=request_id, email=req.email,
+                     platforms=[req.os, *(label for label, _ in other_links)])
             delivered = await send_email(
                 to=req.email,
                 subject=f"Your {app_name} download link for {os_label}",
-                html=app_download_html(os_label, link, req.expires_at, app_name),
-                text=app_download_text(os_label, link, req.expires_at, app_name),
+                html=app_download_html(os_label, link, req.expires_at, app_name, other_links),
+                text=app_download_text(os_label, link, req.expires_at, app_name, other_links),
             )
             if not delivered:
                 return False

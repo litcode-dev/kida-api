@@ -98,3 +98,29 @@ async def test_already_emailed_request_is_not_sent_again(db_session):
         await _run_task(str(req.id))
 
     send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_email_links_every_desktop_build_of_the_app(db_session):
+    from app.models.desktop_app import DesktopApp
+
+    db_session.add(DesktopApp(name="Toniq", is_paid=False, platforms={
+        "macos": "r2://installers/toniq.dmg",
+        "windows": "https://cdn.example.com/toniq.exe",
+        "linux": "https://cdn.example.com/toniq.AppImage",
+    }))
+    await db_session.commit()
+    result = await app_download_service.request_download(
+        db_session, "all@test.com", "macos", app_name="Toniq",
+    )
+
+    with patch("app.services.email_service.send_email", new=AsyncMock(return_value=True)) as send:
+        await _run_task(str(result.request.id))
+
+    sent = send.await_args.kwargs
+    token = result.request.token
+    for body in (sent["html"], sent["text"]):
+        assert f"/app/download/{token}?os=windows" in body
+        assert f"/app/download/{token}?os=linux" in body
+        assert "?os=macos" not in body  # the requested build is the main link
+    assert "Also available for" in sent["text"]

@@ -37,6 +37,10 @@ OS_LABELS = {
     "android": "Android", "ios": "iOS",
 }
 DEFAULT_APP_NAME = "Kida"
+# A link for one desktop build also covers the app's other desktop builds, so
+# someone on two machines (or who picked the wrong one) is not stuck. A paid
+# app is priced per app, not per platform.
+DESKTOP_PLATFORMS = ("macos", "windows", "linux")
 
 # Metadata key on a checkout that marks it as an app download, so the shared
 # payment webhook knows to hand it here rather than record a Purchase.
@@ -376,9 +380,26 @@ async def fulfill_paid_request(
 
 # -- redeeming a link ------------------------------------------------------------
 
-def build_download_link(token: str) -> str:
+def build_download_link(token: str, os: str | None = None) -> str:
+    """The redeem URL; ``os`` picks a build other than the one requested."""
     base = get_settings().api_base_url.rstrip("/")
-    return f"{base}/api/v1/app/download/{token}"
+    link = f"{base}/api/v1/app/download/{token}"
+    return f"{link}?os={os}" if os else link
+
+
+def platforms_for(req: AppDownloadRequest) -> list[str]:
+    """Which builds this request's link hands out, the requested one first.
+
+    A desktop request covers every desktop build the app has; an Android or
+    iOS request covers only that build.
+    """
+    if req.os not in DESKTOP_PLATFORMS:
+        return [req.os]
+    if req.app_name is not None:
+        available = set((req.app.platforms or {}) if req.app is not None else {})
+    else:
+        available = {os for os in DESKTOP_PLATFORMS if _default_installer_key(os)}
+    return [req.os] + [os for os in DESKTOP_PLATFORMS if os != req.os and os in available]
 
 
 async def mark_emailed(db: AsyncSession, req: AppDownloadRequest) -> None:
@@ -391,13 +412,17 @@ def display_name(req: AppDownloadRequest) -> str:
     return req.app_name or DEFAULT_APP_NAME
 
 
-def _installer_key(os: str) -> str:
+def _default_installer_key(os: str) -> str | None:
     settings = get_settings()
     keys = {
         "macos": settings.app_installer_macos_s3_key,
         "windows": settings.app_installer_windows_s3_key,
     }
-    key = keys.get(os)
+    return keys.get(os) or None
+
+
+def _installer_key(os: str) -> str:
+    key = _default_installer_key(os)
     if not key:
         raise NotFoundError(
             f"{DEFAULT_APP_NAME} is not available for {OS_LABELS.get(os, os)}"
@@ -428,8 +453,12 @@ async def public_mobile_links(app: DesktopApp) -> dict[str, str]:
     return links
 
 
-async def redeem(db: AsyncSession, token: str) -> str:
-    """Validate a token and return a short-lived installer URL."""
+async def redeem(db: AsyncSession, token: str, os: str | None = None) -> str:
+    """Validate a token and return a short-lived installer URL.
+
+    ``os`` picks one of the other builds the link covers (see platforms_for);
+    without it the requested build is served.
+    """
     req = await db.scalar(
         select(AppDownloadRequest).where(AppDownloadRequest.token == token)
     )
@@ -440,14 +469,20 @@ async def redeem(db: AsyncSession, token: str) -> str:
     if req.expires_at < datetime.now(timezone.utc):
         raise AppError("This download link has expired", status_code=410)
 
+    target = os or req.os
+    if target != req.os and target not in platforms_for(req):
+        raise NotFoundError(
+            f"This link does not cover {OS_LABELS.get(target, target)}"
+        )
+
     if req.app_name is not None:
         # An app-specific link; never fall back to the default installer.
-        file_url = (req.app.platforms or {}).get(req.os) if req.app is not None else None
+        file_url = (req.app.platforms or {}).get(target) if req.app is not None else None
         if file_url is None:
             raise AppError("This app is no longer available for this platform", status_code=410)
         url = await resolve_file_url(file_url)
     else:
-        key = _installer_key(req.os)
+        key = _installer_key(target)
         url = await s3_service.generate_r2_presigned_url(key, expiry_seconds=PRESIGN_TTL_SECONDS)
 
     req.last_redeemed_at = datetime.now(timezone.utc)
