@@ -45,6 +45,7 @@ from app.exceptions import NotFoundError, AppError, ForbiddenError, parse_model
 from redis.asyncio import Redis
 from app.services import (
     auth_service, broadcast_service, loop_service, drone_service, drum_kit_service, cache_service,
+    loop_request_notifications,
 )
 from app.services.admin_analytics_service import get_platform_analytics
 from app.tasks.notification_tasks import (
@@ -1528,6 +1529,11 @@ async def update_loop_request_status(
     if moved or rewritten:
         await db.commit()
         await db.refresh(loop_request)
+
+    # Only a move changes how many requests are waiting; a reworded response
+    # leaves the badge where it was.
+    if moved:
+        await loop_request_notifications.publish_changed()
 
     # The mail follows the move, not the wording: an admin fixing a typo on a
     # request they already answered does not send it again.

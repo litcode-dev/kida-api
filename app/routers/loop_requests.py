@@ -14,7 +14,7 @@ from app.schemas.loop_request import (
     LoopRequestStatus,
     LoopRequestType,
 )
-from app.services import loop_request_quota_service
+from app.services import loop_request_notifications, loop_request_quota_service
 from app.tasks.notification_tasks import send_loop_request_admin_notification
 
 log = structlog.get_logger()
@@ -75,6 +75,9 @@ async def create_loop_request(
             loop_request_id=str(loop_request.id),
             error=str(exc),
         )
+
+    # Admin dashboards with the notifications socket open hear about it now.
+    await loop_request_notifications.publish_created(loop_request.id)
 
     return success(
         data=LoopRequestResponse.model_validate(loop_request).model_dump(mode="json"),
