@@ -130,7 +130,7 @@ async def client(db_session, fake_redis):
 
 
 class FakePubSubBroker:
-    """In-memory Redis pub/sub for the loop request notifications.
+    """In-memory Redis pub/sub for the notification sockets.
 
     Thread- and loop-safe: Starlette's TestClient runs the app on its own event
     loop in another thread, so a message published from one loop has to be
@@ -212,8 +212,9 @@ class FakePubSub:
 @pytest.fixture(autouse=True)
 def pubsub_broker(monkeypatch):
     """Every test gets an in-memory broker, so nothing publishes to real Redis."""
-    from app.services import loop_request_notifications
+    from app.services import loop_request_notifications, notification_service
 
     broker = FakePubSubBroker()
     monkeypatch.setattr(loop_request_notifications, "_redis", broker.client)
+    monkeypatch.setattr(notification_service, "_redis", broker.client)
     return broker

@@ -86,6 +86,7 @@ _tags_metadata = [
     {"name": "producer", "description": "Producer earnings and download analytics."},
     {"name": "app", "description": "Public desktop app download requests."},
     {"name": "loop-requests", "description": "Authenticated user requests for new loops."},
+    {"name": "notifications", "description": "The user's in-app notifications, with a live WebSocket feed at /api/v1/notifications/ws."},
     {"name": "health", "description": "Service health check."},
 ]
 
@@ -211,6 +212,7 @@ app.include_router(admin_apps.router, prefix=PREFIX)
 app.include_router(loop_requests.router, prefix=PREFIX)
 app.include_router(contact.router, prefix=PREFIX)
 app.include_router(notifications.router, prefix=PREFIX)
+app.include_router(notifications.admin_router, prefix=PREFIX)
 
 
 @app.get("/health", tags=["health"])

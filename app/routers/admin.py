@@ -45,13 +45,14 @@ from app.exceptions import NotFoundError, AppError, ForbiddenError, parse_model
 from redis.asyncio import Redis
 from app.services import (
     auth_service, broadcast_service, loop_service, drone_service, drum_kit_service, cache_service,
-    loop_request_notifications,
+    loop_request_notifications, notification_service,
 )
 from app.services.admin_analytics_service import get_platform_analytics
 from app.tasks.notification_tasks import (
     NOTIFIED_LOOP_REQUEST_STATUSES,
     send_broadcast_email,
     send_loop_request_status_email,
+    send_notification_push,
 )
 from app.tasks.upload_tasks import process_drone_upload, process_drum_sample_upload, process_loop_upload
 import uuid
@@ -1479,15 +1480,17 @@ async def list_loop_requests(
         "Sets the request's status: `new`, `in_progress`, `fulfilled` or "
         "`declined`. `status_changed_at` records when it last moved, and stays "
         "null while a request is still untouched.\n\n"
-        "Moving a request to `in_progress`, `fulfilled` or `declined` emails the "
-        "person who submitted it. Re-setting the status it already holds changes "
+        "Moving a request to `in_progress`, `fulfilled` or `declined` tells the "
+        "person who submitted it on every channel: an in-app notification "
+        "(stored, and delivered live to their open notification sockets), a "
+        "push to their devices, and an email. Re-setting the status it already holds changes "
         "nothing and sends nothing, so the call is safe to repeat.\n\n"
         "`admin_response` is an optional message to the requester, for what the "
         "canned copy cannot say — that the loop is already in the catalogue, or "
         "that someone asked for it last week. It replaces the standard closing "
         "line of the email and stays visible on the request afterwards. Leave "
         "it out to keep the text already there; send it as `null` to clear it. "
-        "Changing only the wording saves it without sending a second email."
+        "Changing only the wording saves it without notifying anyone again."
     ),
     responses={
         401: {"description": "Missing or invalid token"},
@@ -1526,6 +1529,17 @@ async def update_loop_request_status(
     if rewritten:
         loop_request.admin_response = body.admin_response
 
+    # Notices follow the move, not the wording: an admin fixing a typo on a
+    # request they already answered does not send it again. The in-app row is
+    # staged here so it commits with the move — saved together or not at all.
+    notification = None
+    if moved and body.status in NOTIFIED_LOOP_REQUEST_STATUSES:
+        title, text, data = notification_service.loop_request_status_notice(loop_request)
+        notification = notification_service.add(
+            db, loop_request.user_id, notification_service.TYPE_LOOP_REQUEST_STATUS,
+            title, text, data,
+        )
+
     if moved or rewritten:
         await db.commit()
         await db.refresh(loop_request)
@@ -1535,19 +1549,23 @@ async def update_loop_request_status(
     if moved:
         await loop_request_notifications.publish_changed()
 
-    # The mail follows the move, not the wording: an admin fixing a typo on a
-    # request they already answered does not send it again.
-    if moved and body.status in NOTIFIED_LOOP_REQUEST_STATUSES:
+    if notification is not None:
+        await notification_service.announce(notification)
         # The move is committed; a broker outage must not report it as a
-        # failure an admin would repeat.
-        try:
-            send_loop_request_status_email.delay(str(loop_request.id))
-        except Exception as exc:  # noqa: BLE001 - the status is already saved
-            log.error(
-                "loop_request_status_email.enqueue_failed",
-                loop_request_id=str(loop_request.id),
-                error=str(exc),
-            )
+        # failure an admin would repeat. Each channel is enqueued on its own so
+        # one failing does not take the other with it.
+        for task, args, event in (
+            (send_loop_request_status_email, (str(loop_request.id),), "loop_request_status_email"),
+            (send_notification_push, (str(notification.id),), "loop_request_status_push"),
+        ):
+            try:
+                task.delay(*args)
+            except Exception as exc:  # noqa: BLE001 - the status is already saved
+                log.error(
+                    f"{event}.enqueue_failed",
+                    loop_request_id=str(loop_request.id),
+                    error=str(exc),
+                )
 
     requester = await db.get(User, loop_request.user_id)
     item = AdminLoopRequestResponse.model_validate(loop_request)

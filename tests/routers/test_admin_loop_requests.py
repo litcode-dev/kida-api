@@ -32,6 +32,7 @@ def status_email(monkeypatch):
 
     task = MagicMock()
     monkeypatch.setattr(mod, "send_loop_request_status_email", task)
+    monkeypatch.setattr(mod, "send_notification_push", MagicMock())
     return task
 
 

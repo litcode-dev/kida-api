@@ -4,7 +4,7 @@ from app.tasks.celery_app import celery_app
 
 log = structlog.get_logger()
 
-# The statuses a requester is emailed about. Moving a request back to "new"
+# The statuses a requester is told about, by email, push and in-app. Moving a request back to "new"
 # is an internal correction and sends nothing.
 NOTIFIED_LOOP_REQUEST_STATUSES = ("in_progress", "fulfilled", "declined")
 
@@ -351,6 +351,53 @@ def send_loop_request_status_email(loop_request_id: str):
                 "loop_request_status_email.done",
                 loop_request_id=loop_request_id,
                 email=user.email,
+            )
+
+    asyncio.run(_run())
+
+
+@celery_app.task
+def send_notification_push(notification_id: str):
+    """Push a stored in-app notification to every device its user is signed in on.
+
+    Reads the row rather than taking the text as arguments, so the push says
+    exactly what the in-app list shows, and a notification whose user has since
+    deleted their account (the row cascades away) sends nothing.
+    """
+    log.info("notification_push.task_started", notification_id=notification_id)
+
+    async def _run():
+        from app.database import AsyncSessionLocal
+        from app.models.notification import Notification
+        from app.models.user import User
+        from app.services import onesignal_service
+        import uuid
+
+        problem = onesignal_service.delivery_problem()
+        if problem:
+            log.warning("notification_push.skipped", notification_id=notification_id, reason=problem)
+            return
+
+        async with AsyncSessionLocal() as db:
+            notification = await db.get(Notification, uuid.UUID(notification_id))
+            if not notification:
+                log.warning("notification_push.not_found", notification_id=notification_id)
+                return
+            user = await db.get(User, notification.user_id)
+            if not user:
+                return
+
+            result = await onesignal_service.send_to_user(
+                str(user.id),
+                title=notification.title,
+                message=notification.body,
+                data={**(notification.data or {}), "notification_id": str(notification.id)},
+                subscription_id=user.onesignal_player_id,
+            )
+            log.info(
+                "notification_push.done",
+                notification_id=notification_id,
+                unreachable=bool(result.get("unreachable")),
             )
 
     asyncio.run(_run())
