@@ -25,7 +25,15 @@ async def get_current_user(
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(get_redis),
 ) -> User:
-    token = credentials.credentials
+    return await authenticate_token(credentials.credentials, db, redis)
+
+
+async def authenticate_token(token: str, db: AsyncSession, redis: Redis) -> User:
+    """The user an access token names, refused if the account is suspended.
+
+    Split out of get_current_user for callers that cannot use HTTPBearer — a
+    browser WebSocket has no way to send an Authorization header.
+    """
     payload = decode_access_token(token)
     user = await get_user_by_id(db, payload["sub"])
     try:

@@ -127,3 +127,93 @@ async def client(db_session, fake_redis):
             yield c
     finally:
         app.dependency_overrides.clear()
+
+
+class FakePubSubBroker:
+    """In-memory Redis pub/sub for the loop request notifications.
+
+    Thread- and loop-safe: Starlette's TestClient runs the app on its own event
+    loop in another thread, so a message published from one loop has to be
+    handed to a subscriber waiting on another.
+    """
+
+    def __init__(self):
+        self.subscribers: dict[str, list["FakePubSub"]] = {}
+        self.published: list[tuple[str, str]] = []
+
+    def client(self):
+        return _FakePubSubClient(self)
+
+    def deliver(self, channel, data):
+        self.published.append((channel, data))
+        for sub in list(self.subscribers.get(channel, [])):
+            sub.push({"type": "message", "channel": channel, "data": data})
+        return len(self.subscribers.get(channel, []))
+
+
+class _FakePubSubClient:
+    def __init__(self, broker):
+        self.broker = broker
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return None
+
+    async def publish(self, channel, data):
+        return self.broker.deliver(channel, data)
+
+    def pubsub(self):
+        return FakePubSub(self.broker)
+
+    async def aclose(self):
+        return None
+
+
+class FakePubSub:
+    def __init__(self, broker):
+        import asyncio
+
+        self.broker = broker
+        self.channels: list[str] = []
+        self.loop = None
+        self.queue: asyncio.Queue | None = None
+
+    def push(self, message):
+        self.loop.call_soon_threadsafe(self.queue.put_nowait, message)
+
+    async def subscribe(self, *channels):
+        import asyncio
+
+        self.loop = asyncio.get_running_loop()
+        self.queue = asyncio.Queue()
+        for channel in channels:
+            self.channels.append(channel)
+            self.broker.subscribers.setdefault(channel, []).append(self)
+            self.queue.put_nowait({"type": "subscribe", "channel": channel, "data": 1})
+
+    async def listen(self):
+        while True:
+            yield await self.queue.get()
+
+    async def unsubscribe(self, *channels):
+        for channel in channels or list(self.channels):
+            subs = self.broker.subscribers.get(channel, [])
+            if self in subs:
+                subs.remove(self)
+            if channel in self.channels:
+                self.channels.remove(channel)
+
+    async def aclose(self):
+        await self.unsubscribe()
+
+
+@pytest.fixture(autouse=True)
+def pubsub_broker(monkeypatch):
+    """Every test gets an in-memory broker, so nothing publishes to real Redis."""
+    from app.services import loop_request_notifications
+
+    broker = FakePubSubBroker()
+    monkeypatch.setattr(loop_request_notifications, "_redis", broker.client)
+    return broker
