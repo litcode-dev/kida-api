@@ -1,4 +1,5 @@
 from celery import Celery
+from celery.signals import worker_init
 from celery.schedules import crontab
 from app.config import get_settings
 
@@ -21,6 +22,16 @@ celery_app = Celery(
 )
 
 celery_app.conf.broker_connection_retry_on_startup = True
+
+
+@worker_init.connect
+def _unpooled_db_sessions(**_):
+    # Runs in the worker's main process before it forks its pool, so every
+    # child inherits it. The API imports this module too (to call .delay()),
+    # but never fires worker_init, so its connection pool is left alone.
+    from app.database import use_null_pool
+
+    use_null_pool()
 
 celery_app.conf.beat_schedule = {
     "cleanup-expired-downloads-hourly": {
