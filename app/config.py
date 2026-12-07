@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # The Kida website, as every email link and footer spells it. One setting
     # rather than the same literal in fifteen templates.
     site_url: str = "https://kida.litcode.com.ng"
+    # The logo in every email's footer. Must be a public URL: mail clients
+    # fetch it with no credentials.
+    email_logo_url: str = "https://pub-e3fa2ed53a85477c81b25abf69bc9018.r2.dev/logo/logo.png"
 
     # Where an email CTA sends someone who should end up in the mobile app.
     # An https:// URL, not a kida:// scheme, so it is a Universal Link on iOS

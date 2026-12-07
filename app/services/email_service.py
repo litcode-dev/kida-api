@@ -300,7 +300,7 @@ def _brand_footer(
         <table width="100%" cellpadding="0" cellspacing="0">
           <tr>
             <td style="width:40px;vertical-align:middle;">
-              <img src="https://d2q7nhojr9v45l.cloudfront.net/logo/logo.png"
+              <img src="{_escape_html(get_settings().email_logo_url, quote=True)}"
                    alt="Kida" width="36" height="36"
                    style="display:block;border-radius:4px;" />
             </td>
