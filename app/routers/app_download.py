@@ -54,7 +54,9 @@ async def list_apps(db: AsyncSession = Depends(get_db)):
         503: {"description": "No payment gateway configured for the app's currency"},
     },
 )
-@limiter.limit("5/hour")
+# Per IP. Kept loose because mobile carriers put many users behind one
+# address; inboxes are protected separately by the 15-minute resend cooldown.
+@limiter.limit("20/hour")
 async def request_download(
     request: Request,
     body: AppDownloadRequestBody,
