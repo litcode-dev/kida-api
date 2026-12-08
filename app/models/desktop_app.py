@@ -39,6 +39,8 @@ class DesktopApp(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     #: Display order, lowest first; set by PUT /admin/apps/order.
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    #: Times an installer of this app was served through a download link.
+    download_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False

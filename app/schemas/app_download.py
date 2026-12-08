@@ -227,6 +227,8 @@ class DesktopAppAdmin(BaseModel):
     currency: str | None = None
     is_active: bool
     position: int
+    #: Times an installer of this app was served through a download link.
+    download_count: int = 0
     created_at: datetime
     updated_at: datetime
 

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import structlog
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -494,5 +494,12 @@ async def redeem(db: AsyncSession, token: str, os: str | None = None) -> str:
         url = await s3_service.generate_r2_presigned_url(key, expiry_seconds=PRESIGN_TTL_SECONDS)
 
     req.last_redeemed_at = datetime.now(timezone.utc)
+    if req.app_id is not None:
+        # In SQL, so concurrent downloads of the same app are all counted.
+        await db.execute(
+            update(DesktopApp)
+            .where(DesktopApp.id == req.app_id)
+            .values(download_count=DesktopApp.download_count + 1)
+        )
     await db.commit()
     return url

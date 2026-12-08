@@ -59,7 +59,16 @@ async def create_app(
     return success(_dump(app), "App created")
 
 
-@router.get("", summary="List published apps", responses=_ADMIN_ERRORS)
+@router.get(
+    "",
+    summary="List published apps",
+    description=(
+        "Each app carries `download_count`: how many times one of its installers "
+        "was served through a download link (`GET /app/download/{token}`), counting "
+        "repeat downloads from the same link."
+    ),
+    responses=_ADMIN_ERRORS,
+)
 @limiter.limit("60/minute")
 async def list_apps(
     request: Request,

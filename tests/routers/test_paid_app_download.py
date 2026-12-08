@@ -189,6 +189,28 @@ async def test_free_app_emails_link_and_redirects_to_https_url(
 
 
 @pytest.mark.asyncio
+async def test_each_served_download_is_counted(client, db_session, email_task):
+    app = await _make_app(db_session, is_paid=False, price=None, currency=None)
+    assert app.download_count == 0
+    resp = await client.post(
+        "/api/v1/app/download-request",
+        json={"email": "count@test.com", "os": "linux", "app_name": "Toniq"},
+    )
+    assert resp.status_code == 200
+    req = await db_session.scalar(select(AppDownloadRequest))
+
+    # Every download served counts, repeat downloads from one link included.
+    for _ in range(2):
+        redeem = await client.get(f"/api/v1/app/download/{req.token}", follow_redirects=False)
+        assert redeem.status_code == 302
+    # A refused link does not count.
+    await client.get("/api/v1/app/download/not-a-token", follow_redirects=False)
+
+    await db_session.refresh(app)
+    assert app.download_count == 2
+
+
+@pytest.mark.asyncio
 async def test_unknown_or_inactive_app_is_404(client, db_session, email_task):
     await _make_app(db_session, is_active=False)
     for name in ("Toniq", "Nope"):
