@@ -121,6 +121,7 @@ async def update_app(db: AsyncSession, app_id: uuid.UUID, data: DesktopAppUpdate
     # never had a price is refused rather than saved half-configured.
     merged = {
         "name": app.name, "description": app.description,
+        "cover_image_url": app.cover_image_url,
         "platforms": platforms, "is_paid": app.is_paid,
         "price": app.price, "currency": app.currency, "is_active": app.is_active,
         **changes,
@@ -451,6 +452,13 @@ async def public_mobile_links(app: DesktopApp) -> dict[str, str]:
         if file_url:
             links[os] = await resolve_file_url(file_url, expiry_seconds=PUBLIC_LINK_TTL_SECONDS)
     return links
+
+
+async def public_cover_image_url(app: DesktopApp) -> str | None:
+    """A viewable URL for an app's cover image, or None when it has none."""
+    if not app.cover_image_url:
+        return None
+    return await resolve_file_url(app.cover_image_url, expiry_seconds=PUBLIC_LINK_TTL_SECONDS)
 
 
 async def redeem(db: AsyncSession, token: str, os: str | None = None) -> str:

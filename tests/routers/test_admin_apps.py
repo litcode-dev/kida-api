@@ -207,6 +207,64 @@ async def test_description_is_saved_returned_and_clearable(client, db_session, m
     assert cleared.json()["data"]["description"] is None
 
 
+@pytest.mark.asyncio
+async def test_cover_image_is_optional_saved_and_clearable(client, db_session, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.services import s3_service
+    monkeypatch.setattr(
+        s3_service, "generate_r2_presigned_url", AsyncMock(return_value="https://r2/signed")
+    )
+    admin = await _create_user(db_session)
+
+    # No cover image by default.
+    created = await client.post("/api/v1/admin/apps", json=PAID_APP, headers=_auth(admin))
+    assert created.status_code == 201, created.text
+    app_id = created.json()["data"]["id"]
+    assert created.json()["data"]["cover_image_url"] is None
+    public = await client.get("/api/v1/app/apps")
+    assert public.json()["data"][0]["cover_image_url"] is None
+
+    # An https:// cover is shown as-is.
+    updated = await client.patch(
+        f"/api/v1/admin/apps/{app_id}",
+        json={"cover_image_url": "https://cdn.example.com/toniq.png"},
+        headers=_auth(admin),
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["data"]["cover_image_url"] == "https://cdn.example.com/toniq.png"
+    public = await client.get("/api/v1/app/apps")
+    assert public.json()["data"][0]["cover_image_url"] == "https://cdn.example.com/toniq.png"
+
+    # A private R2 cover is stored raw for admins and presigned for the public.
+    updated = await client.patch(
+        f"/api/v1/admin/apps/{app_id}",
+        json={"cover_image_url": "r2://covers/toniq.png"},
+        headers=_auth(admin),
+    )
+    assert updated.json()["data"]["cover_image_url"] == "r2://covers/toniq.png"
+    public = await client.get("/api/v1/app/apps")
+    assert public.json()["data"][0]["cover_image_url"] == "https://r2/signed"
+
+    # Other updates leave it alone; null clears it.
+    renamed = await client.patch(
+        f"/api/v1/admin/apps/{app_id}", json={"name": "Toniq 2"}, headers=_auth(admin)
+    )
+    assert renamed.json()["data"]["cover_image_url"] == "r2://covers/toniq.png"
+    cleared = await client.patch(
+        f"/api/v1/admin/apps/{app_id}", json={"cover_image_url": None}, headers=_auth(admin)
+    )
+    assert cleared.json()["data"]["cover_image_url"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cover", ["ftp://x/y.png", "r2://bucket-only", "/local.png"])
+async def test_bad_cover_image_url_is_rejected(client, db_session, cover):
+    admin = await _create_user(db_session)
+    body = {**PAID_APP, "cover_image_url": cover}
+    resp = await client.post("/api/v1/admin/apps", json=body, headers=_auth(admin))
+    assert resp.status_code == 422
+
+
 async def _create_named(client, admin, name):
     resp = await client.post(
         "/api/v1/admin/apps",
