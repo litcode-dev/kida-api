@@ -27,6 +27,9 @@ class DesktopApp(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Optional cover image, in the same forms as an installer location
+    #: (``r2://``, ``s3://`` or ``https://``); ``None`` when the app has none.
+    cover_image_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     platforms: Mapped[dict[str, str]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )

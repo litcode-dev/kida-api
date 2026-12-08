@@ -18,7 +18,8 @@ router = APIRouter(prefix="/app", tags=["app"])
     description=(
         "Public endpoint. Active apps with their platforms and price. Android and "
         "iOS are free, so their download links are included under `links` when "
-        "available (private R2/S3 files as a link valid for 1 hour). Desktop "
+        "available (private R2/S3 files as a link valid for 1 hour). `cover_image_url` "
+        "is the app's cover image, served the same way, or `null` when it has none. Desktop "
         "installers are only reachable through `POST /app/download-request`."
     ),
 )
@@ -27,7 +28,8 @@ async def list_apps(db: AsyncSession = Depends(get_db)):
     items = []
     for app in apps:
         links = await app_download_service.public_mobile_links(app)
-        items.append(DesktopAppPublic.from_app(app, links).model_dump(mode="json"))
+        cover = await app_download_service.public_cover_image_url(app)
+        items.append(DesktopAppPublic.from_app(app, links, cover).model_dump(mode="json"))
     return success(items)
 
 

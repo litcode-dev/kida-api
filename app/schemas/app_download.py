@@ -70,6 +70,19 @@ def _clean_description(value: str | None) -> str | None:
     return value.strip() or None
 
 
+def _clean_cover_image_url(value: str | None) -> str | None:
+    if value is None or not value.strip():
+        return None
+    return _validate_file_url(value)
+
+
+_COVER_IMAGE_DESCRIPTION = (
+    "Optional cover image: `r2://<bucket>/<key>` or `s3://<bucket>/<key>` for a "
+    "private object (shown through a presigned URL), or a plain `https://` URL. "
+    "`null` means no cover image."
+)
+
+
 def _check_pricing(is_paid: bool, price: Decimal | None, currency: str | None) -> None:
     if is_paid and (price is None or currency is None):
         raise ValueError("price and currency are required for a paid app")
@@ -89,6 +102,9 @@ _PLATFORMS_DESCRIPTION = (
 class DesktopAppCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=5000)
+    cover_image_url: str | None = Field(
+        default=None, max_length=1024, description=_COVER_IMAGE_DESCRIPTION
+    )
     platforms: dict[AppOS, str] = Field(description=_PLATFORMS_DESCRIPTION)
     is_paid: bool = False
     price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
@@ -97,6 +113,7 @@ class DesktopAppCreate(BaseModel):
 
     _platforms = field_validator("platforms")(_validate_platforms)
     _description = field_validator("description")(_clean_description)
+    _cover_image_url = field_validator("cover_image_url")(_clean_cover_image_url)
 
     @field_validator("name")
     @classmethod
@@ -119,11 +136,15 @@ class DesktopAppUpdate(BaseModel):
     """Partial update; the merged result is re-checked by the service.
 
     ``platforms`` is merged into the existing map: a URL adds or replaces that
-    OS's installer, and ``null`` removes it.
+    OS's installer, and ``null`` removes it. ``cover_image_url`` set to
+    ``null`` removes the cover image.
     """
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=5000)
+    cover_image_url: str | None = Field(
+        default=None, max_length=1024, description=_COVER_IMAGE_DESCRIPTION
+    )
     platforms: dict[AppOS, str | None] | None = None
     is_paid: bool | None = None
     price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
@@ -151,6 +172,8 @@ class DesktopAppPublic(BaseModel):
     id: uuid.UUID
     name: str
     description: str | None = None
+    #: A viewable URL for the cover image, or ``None`` when the app has none.
+    cover_image_url: str | None = None
     available_os: list[str]
     #: The platforms that need payment: the desktop ones, when the app is paid.
     paid_os: list[str]
@@ -161,9 +184,12 @@ class DesktopAppPublic(BaseModel):
     currency: str | None = None
 
     @classmethod
-    def from_app(cls, app, links: dict[str, str] | None = None) -> "DesktopAppPublic":
+    def from_app(
+        cls, app, links: dict[str, str] | None = None, cover_image_url: str | None = None,
+    ) -> "DesktopAppPublic":
         return cls(
             links=links or {},
+            cover_image_url=cover_image_url,
             id=app.id, name=app.name, description=app.description,
             available_os=sorted(app.platforms or {}),
             paid_os=sorted(
@@ -194,6 +220,7 @@ class DesktopAppAdmin(BaseModel):
     id: uuid.UUID
     name: str
     description: str | None = None
+    cover_image_url: str | None = None
     platforms: dict[str, str]
     is_paid: bool
     price: Decimal | None = None

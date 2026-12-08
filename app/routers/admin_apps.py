@@ -36,6 +36,8 @@ def _dump(app) -> dict:
         "private object (served through a 5-minute presigned URL), or a plain "
         "`https://` URL. One price covers every desktop platform; Android and iOS "
         "are always free, even for a paid app.\n\n"
+        "`cover_image_url` is optional (`null` for none) and takes the same forms as "
+        "an installer location.\n\n"
         "A paid app needs `price` and `currency` (`NGN` or `USD`); requesting it "
         "returns a checkout URL and the 3-day link is emailed once payment succeeds."
     ),
@@ -111,7 +113,8 @@ async def get_app(
     summary="Update a published app",
     description=(
         "Partial update. `platforms` is merged: a URL adds or replaces that OS's "
-        "installer and `null` removes it. Set `is_active` to false to stop new "
+        "installer and `null` removes it. `cover_image_url: null` removes the cover "
+        "image. Set `is_active` to false to stop new "
         "requests while keeping links already sent working."
     ),
     responses={
