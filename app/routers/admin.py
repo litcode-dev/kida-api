@@ -38,6 +38,12 @@ from app.schemas.broadcast import (
     BroadcastTemplateConfig,
 )
 from app.schemas.upload import PresignUploadRequest
+from app.schemas.mcp_key import (
+    McpKeyCreate,
+    McpKeyResponse,
+    McpKeySecretResponse,
+    McpKeyUpdate,
+)
 from app.schemas.subscription import (
     AdminSubscriptionActivateRequest,
     AdminSubscriptionDeactivateRequest,
@@ -56,7 +62,7 @@ from app.exceptions import NotFoundError, AppError, ForbiddenError, parse_model
 from redis.asyncio import Redis
 from app.services import (
     auth_service, broadcast_service, loop_service, drone_service, drum_kit_service, cache_service,
-    loop_request_notifications, notification_service, upload_presign_service,
+    loop_request_notifications, notification_service, upload_presign_service, mcp_key_service,
 )
 from app.services.admin_analytics_service import get_platform_analytics
 from app.tasks.notification_tasks import (
@@ -106,6 +112,195 @@ async def test_email(request: Request, body: EmailTestRequest, _: User = Depends
         text=registration_text("there"),
     )
     return success(message="Test email dispatched", data={"to": body.email})
+
+
+def _dump_mcp_key(row) -> dict:
+    return McpKeyResponse.from_row(row).model_dump(mode="json")
+
+
+def _dump_mcp_key_secret(row, raw_key: str) -> dict:
+    base = McpKeyResponse.from_row(row).model_dump(mode="python")
+    mcp_url, mcp_config = mcp_key_service.build_mcp_connection_info(raw_key)
+    return McpKeySecretResponse(
+        **base,
+        key=raw_key,
+        mcp_url=mcp_url,
+        mcp_config=mcp_config,
+    ).model_dump(mode="json")
+
+
+@router.get(
+    "/mcp-keys",
+    summary="List MCP access keys",
+    description=(
+        "Paginated list of admin-generated MCP access keys (newest first). "
+        "Raw secrets are never returned here — only the safe `key_prefix`, status, "
+        "and usage metadata."
+    ),
+    responses={403: {"description": "Admin role required"}},
+)
+@limiter.limit("60/minute")
+async def list_mcp_keys(
+    request: Request,
+    active: bool | None = Query(None, description="Filter by active (true) or revoked (false)"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    rows, total = await mcp_key_service.list_keys(
+        db, active=active, page=page, page_size=page_size
+    )
+    return success({
+        "items": [_dump_mcp_key(r) for r in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": -(-total // page_size),
+    })
+
+
+@router.post(
+    "/mcp-keys",
+    summary="Generate a new MCP access key",
+    description=(
+        "Creates a new API key for connecting an AI agent to `/mcp`. "
+        "The raw `key` and ready-to-copy `mcp_config` are returned **once** — "
+        "store them now because only the SHA-256 hash is persisted."
+    ),
+    status_code=201,
+    responses={
+        403: {"description": "Admin role required"},
+        422: {"description": "Invalid payload"},
+    },
+)
+@limiter.limit("20/minute")
+async def create_mcp_key(
+    request: Request,
+    body: McpKeyCreate,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    row, raw_key = await mcp_key_service.create_key(db, body, admin.id)
+    log.info("admin.mcp_key_created", admin_id=str(admin.id), key_id=str(row.id), name=row.name)
+    return success(
+        _dump_mcp_key_secret(row, raw_key),
+        "MCP access key generated. Copy it now — it will not be shown again.",
+    )
+
+
+@router.get(
+    "/mcp-keys/{key_id}",
+    summary="Get an MCP access key",
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "MCP access key not found"},
+    },
+)
+@limiter.limit("60/minute")
+async def get_mcp_key(
+    request: Request,
+    key_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    row = await mcp_key_service.get_key(db, key_id)
+    return success(_dump_mcp_key(row))
+
+
+@router.patch(
+    "/mcp-keys/{key_id}",
+    summary="Update an MCP access key's metadata",
+    description="Rename a key, edit its description, or update/clear its `expires_at`.",
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "MCP access key not found"},
+        422: {"description": "Invalid payload"},
+    },
+)
+@limiter.limit("60/minute")
+async def update_mcp_key(
+    request: Request,
+    key_id: uuid.UUID,
+    body: McpKeyUpdate,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    row = await mcp_key_service.update_key(db, key_id, body)
+    return success(_dump_mcp_key(row), "MCP access key updated")
+
+
+@router.post(
+    "/mcp-keys/{key_id}/revoke",
+    summary="Revoke an MCP access key",
+    description=(
+        "Immediately disables the key so any AI agent using it is rejected with 401. "
+        "Keeps the audit row visible in the list; use DELETE to remove the row entirely."
+    ),
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "MCP access key not found"},
+    },
+)
+@limiter.limit("30/minute")
+async def revoke_mcp_key(
+    request: Request,
+    key_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    row = await mcp_key_service.revoke_key(db, key_id)
+    log.info("admin.mcp_key_revoked", admin_id=str(admin.id), key_id=str(row.id))
+    return success(_dump_mcp_key(row), "MCP access key revoked")
+
+
+@router.post(
+    "/mcp-keys/{key_id}/rotate",
+    summary="Rotate an active MCP access key",
+    description=(
+        "Replaces the secret for an active key, immediately invalidating the old secret, "
+        "and returns the new raw `key` and `mcp_config` once."
+    ),
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "MCP access key not found"},
+        409: {"description": "Revoked keys cannot be rotated"},
+    },
+)
+@limiter.limit("20/minute")
+async def rotate_mcp_key(
+    request: Request,
+    key_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    row, raw_key = await mcp_key_service.rotate_key(db, key_id)
+    log.info("admin.mcp_key_rotated", admin_id=str(admin.id), key_id=str(row.id))
+    return success(
+        _dump_mcp_key_secret(row, raw_key),
+        "MCP access key rotated. Copy the new key now — it will not be shown again.",
+    )
+
+
+@router.delete(
+    "/mcp-keys/{key_id}",
+    summary="Delete an MCP access key",
+    description="Permanently removes the key row and immediately stops it from authenticating `/mcp`.",
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "MCP access key not found"},
+    },
+)
+@limiter.limit("30/minute")
+async def delete_mcp_key(
+    request: Request,
+    key_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    await mcp_key_service.delete_key(db, key_id)
+    log.info("admin.mcp_key_deleted", admin_id=str(admin.id), key_id=str(key_id))
+    return success(message="MCP access key deleted")
 
 
 @router.post(

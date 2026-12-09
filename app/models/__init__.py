@@ -26,3 +26,4 @@ from app.models.digest_run import DigestRun, DigestRunStatus  # noqa: F401
 from app.models.loop_request import LoopRequest  # noqa: F401
 from app.models.notification import Notification  # noqa: F401
 from app.models.email_broadcast import EmailBroadcast, EmailBroadcastStatus  # noqa: F401
+from app.models.mcp_access_key import McpAccessKey  # noqa: F401

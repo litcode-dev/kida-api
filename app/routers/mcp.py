@@ -22,7 +22,7 @@ from app.exceptions import AppError, UnauthorizedError
 from app.middleware.auth_middleware import authenticate_token, get_redis
 from app.middleware.rate_limit import limiter
 from app.models.user import ADMIN_ROLES
-from app.services import mcp_broadcast_service
+from app.services import mcp_broadcast_service, mcp_key_service
 
 log = structlog.get_logger()
 
@@ -49,6 +49,11 @@ async def _authenticate_mcp(
     configured_key = (get_settings().mcp_api_key or "").strip()
     if configured_key and secrets.compare_digest(token, configured_key):
         return None
+
+    # Check admin-generated database MCP access keys (tracks usage & enforces revoke/expiry).
+    db_key = await mcp_key_service.authenticate_key(db, token)
+    if db_key is not None:
+        return db_key.created_by
 
     # Fall back to standard admin JWT authentication.
     user = await authenticate_token(token, db, redis)
