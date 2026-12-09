@@ -1861,6 +1861,222 @@ def _broadcast_paragraphs(body: str) -> str:
     )
 
 
+_BROADCAST_FONTS = {
+    "sans": "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif",
+    "serif": "Georgia,'Times New Roman',Times,serif",
+    "mono": "'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace",
+}
+
+
+def _normalize_broadcast_images(
+    images: list[dict] | None,
+    image_url: str | None,
+) -> list[dict]:
+    if images:
+        normalized = []
+        for idx, item in enumerate(images):
+            d = item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
+            d["_idx"] = idx
+            normalized.append(d)
+        normalized.sort(key=lambda x: (int(x.get("position", 0)), x["_idx"]))
+        return normalized
+    if image_url:
+        return [{"url": image_url, "placement": "top", "layout": "full", "position": 0, "_idx": 0}]
+    return []
+
+
+def _render_single_image(img: dict, default_alt: str, width: int, dark: bool = False) -> str:
+    from html import escape
+
+    src = escape(str(img["url"]), quote=True)
+    alt = escape(str(img.get("alt") or default_alt), quote=True)
+    tag = (
+        f'<img src="{src}" alt="{alt}" width="{width}" '
+        f'style="display:block;width:100%;max-width:{width}px;height:auto;'
+        'border-radius:6px;border:0;" />'
+    )
+    link_url = img.get("link_url")
+    if link_url:
+        tag = (
+            f'<a href="{escape(str(link_url), quote=True)}" target="_blank" '
+            f'rel="noopener noreferrer" style="display:block;text-decoration:none;">{tag}</a>'
+        )
+    caption = img.get("caption")
+    if caption:
+        caption_color = "#aaa" if dark else "#666"
+        tag += (
+            f'<p style="margin:6px 0 0 0;font-size:12px;line-height:1.4;color:{caption_color};">'
+            f"{escape(str(caption))}</p>"
+        )
+    return tag
+
+
+def _render_image_group(imgs: list[dict], default_alt: str, dark: bool = False) -> str:
+    """Render an ordered list of images, pairing adjacent ``grid`` items into 2-column rows."""
+    if not imgs:
+        return ""
+    out: list[str] = []
+    i = 0
+    while i < len(imgs):
+        cur = imgs[i]
+        if cur.get("layout") == "grid" and i + 1 < len(imgs) and imgs[i + 1].get("layout") == "grid":
+            left = _render_single_image(cur, default_alt, width=222, dark=dark)
+            right = _render_single_image(imgs[i + 1], default_alt, width=222, dark=dark)
+            out.append(
+                '<table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 20px 0;">'
+                "<tr>"
+                f'<td width="49%" valign="top" style="padding-right:6px;">{left}</td>'
+                f'<td width="49%" valign="top" style="padding-left:6px;">{right}</td>'
+                "</tr></table>"
+            )
+            i += 2
+        else:
+            rendered = _render_single_image(cur, default_alt, width=456, dark=dark)
+            out.append(f'<div style="margin:0 0 20px 0;">{rendered}</div>')
+            i += 1
+    return "".join(out)
+
+
+def _inject_after_paragraphs_html(
+    sanitized_html: str,
+    after_map: dict[int, list[dict]],
+    default_alt: str,
+) -> tuple[str, list[dict]]:
+    """Insert ``after_paragraph`` image groups after the Nth closing ``</p>`` tag."""
+    if not after_map:
+        return sanitized_html, []
+
+    import re
+
+    pieces = re.split(r"(</p>)", sanitized_html, flags=re.IGNORECASE)
+    paragraph_num = 0
+    inserted: set[int] = set()
+    rebuilt: list[str] = []
+    for piece in pieces:
+        rebuilt.append(piece)
+        if piece.lower() == "</p>":
+            paragraph_num += 1
+            if paragraph_num in after_map:
+                rebuilt.append(_render_image_group(after_map[paragraph_num], default_alt))
+                inserted.add(paragraph_num)
+
+    overflow: list[dict] = []
+    for num in sorted(after_map):
+        if num not in inserted:
+            overflow.extend(after_map[num])
+    return "".join(rebuilt), overflow
+
+
+def _render_plain_body_with_images(
+    body: str,
+    after_map: dict[int, list[dict]],
+    default_alt: str,
+    *,
+    text_color: str = "#333333",
+    font_size: int = 15,
+    text_align: str = "left",
+) -> tuple[str, list[dict]]:
+    from html import escape
+
+    blocks = [b.strip() for b in body.split("\n\n") if b.strip()]
+    out: list[str] = []
+    inserted: set[int] = set()
+    for idx, block in enumerate(blocks, start=1):
+        out.append(
+            f'<p style="margin:0 0 16px 0;font-size:{font_size}px;line-height:1.6;'
+            f'color:{text_color};text-align:{text_align};">'
+            f'{escape(block).replace(chr(10), "<br>")}'
+            "</p>"
+        )
+        if idx in after_map:
+            out.append(_render_image_group(after_map[idx], default_alt))
+            inserted.add(idx)
+
+    overflow: list[dict] = []
+    for num in sorted(after_map):
+        if num not in inserted:
+            overflow.extend(after_map[num])
+    return "".join(out), overflow
+
+
+def _render_broadcast_footer(
+    tpl: dict,
+    *,
+    unsubscribe_url: str | None = None,
+    radius: int = 8,
+) -> str:
+    from html import escape
+
+    year = datetime.now(timezone.utc).year
+    accent = tpl["accent_color"]
+    unsub_href = (
+        escape(unsubscribe_url, quote=True)
+        if unsubscribe_url
+        else "mailto:support@litcode.com.ng?subject=Unsubscribe"
+    )
+    unsub_link = (
+        f'<a href="{unsub_href}" '
+        f'style="color:{accent};text-decoration:underline;font-size:11px;">Unsubscribe</a>'
+    )
+
+    if not tpl["show_footer"]:
+        # Always keep a subtle unsubscribe line so marketing mail stays compliant.
+        return (
+            f'<tr><td align="center" style="padding:16px 24px 8px 24px;">'
+            f'<p style="margin:0;font-size:11px;color:#666;">'
+            f'Don&rsquo;t want these emails? {unsub_link}</p>'
+            "</td></tr>"
+        )
+
+    bg = tpl["footer_bg_color"]
+    fg = tpl["footer_text_color"]
+    brand = escape(tpl["brand_name"])
+    tagline = escape(tpl["footer_tagline"] or "Professional Music Production Samples")
+    note_html = ""
+    if tpl.get("footer_note"):
+        note_html = (
+            f'<p style="margin:0 0 12px 0;font-size:12px;line-height:1.6;color:{fg};">'
+            f'{escape(tpl["footer_note"]).replace(chr(10), "<br>")}</p>'
+        )
+
+    return f"""
+      <!-- BRAND FOOTER -->
+      <tr><td style="background:{bg};padding:24px 32px;border-radius:0 0 {radius}px {radius}px;">
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+            <td style="width:40px;vertical-align:middle;">
+              <img src="{_escape_html(get_settings().email_logo_url, quote=True)}"
+                   alt="{brand}" width="36" height="36"
+                   style="display:block;border-radius:4px;" />
+            </td>
+            <td style="padding-left:12px;vertical-align:middle;">
+              <p style="margin:0;font-size:11px;font-weight:700;color:#fff;letter-spacing:0.1em;text-transform:uppercase;">{brand}</p>
+              <p style="margin:2px 0 0 0;font-size:11px;color:{fg};">{tagline}</p>
+            </td>
+          </tr>
+          <tr>
+            <td colspan="2" style="padding-top:16px;border-top:1px solid #1f1f1f;margin-top:16px;">
+              {note_html}
+              <p style="margin:12px 0 0 0;font-size:11px;color:{fg};line-height:1.8;">
+                Nigeria &middot; <a href="{_site_url()}" style="color:{accent};text-decoration:none;">{_site_host()}</a><br>
+                &copy; {year} Litcode. All rights reserved.<br>
+                {unsub_link}
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td></tr>"""
+
+
+def _resolve_template_config(template: dict | None) -> dict:
+    from app.schemas.broadcast import BroadcastTemplateConfig
+
+    if isinstance(template, BroadcastTemplateConfig):
+        return template.model_dump(mode="json")
+    merged = BroadcastTemplateConfig.model_validate(template or {})
+    return merged.model_dump(mode="json")
+
+
 def broadcast_html(
     subject: str,
     body: str,
@@ -1868,60 +2084,194 @@ def broadcast_html(
     cta_label: str | None = None,
     cta_url: str | None = None,
     image_url: str | None = None,
+    body_html: str | None = None,
+    images: list[dict] | None = None,
+    font_family: str = "sans",
+    template: dict | None = None,
+    custom_html: str | None = None,
+    unsubscribe_url: str | None = None,
 ) -> str:
-    """An admin-authored announcement in the Kida shell."""
+    """An admin-authored announcement in the customizable Kida shell (or full custom HTML)."""
     from html import escape
+    from app.utils.email_html_sanitizer import sanitize_email_html, sanitize_full_email_html
 
-    year = datetime.now(timezone.utc).year
-    hero = escape(heading or subject)
-    image_block = ""
-    if image_url:
-        image_block = (
-            f'<img src="{escape(image_url, quote=True)}" alt="{hero}" '
-            'width="456" style="display:block;width:100%;max-width:456px;height:auto;'
-            'margin:0 0 24px 0;border-radius:6px;border:0;" />'
-        )
-    cta = ""
-    if cta_label and cta_url:
-        cta = (
-            f'<a href="{escape(cta_url, quote=True)}" '
-            'style="display:inline-block;margin-top:12px;padding:14px 28px;background:#0a0a0a;'
-            'color:#fff;font-size:14px;font-weight:700;text-decoration:none;border-radius:4px;'
-            f'letter-spacing:0.02em;">{escape(cta_label)} &rarr;</a>'
+    tpl = _resolve_template_config(template)
+    font_stack = _BROADCAST_FONTS.get(font_family, _BROADCAST_FONTS["sans"])
+    preheader_html = ""
+    if tpl.get("preheader"):
+        preheader_html = (
+            '<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">'
+            f'{escape(tpl["preheader"])}'
+            "</div>"
         )
 
-    return f"""<!DOCTYPE html>
+    # Full custom HTML mode bypasses the Kida shell while still sanitizing markup
+    # and ensuring an unsubscribe link is present.
+    if custom_html and custom_html.strip():
+        sanitized_custom = sanitize_full_email_html(custom_html)
+        unsub_target = (
+            escape(unsubscribe_url, quote=True)
+            if unsubscribe_url
+            else "mailto:support@litcode.com.ng?subject=Unsubscribe"
+        )
+        has_unsub = "{{unsubscribe_url}}" in sanitized_custom or "unsubscribe" in sanitized_custom.lower()
+        rendered_custom = sanitized_custom.replace("{{unsubscribe_url}}", unsub_target)
+        fallback_unsub = ""
+        if not has_unsub:
+            fallback_unsub = (
+                '<div style="text-align:center;padding:16px;font-size:11px;color:#666;">'
+                f'<a href="{unsub_target}" style="color:#1FBF62;text-decoration:underline;">Unsubscribe</a>'
+                "</div>"
+            )
+        return f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:#e8e3d9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#e8e3d9;">
-  <tr><td align="center" style="padding:32px 16px;">
-    <table width="520" cellpadding="0" cellspacing="0" style="max-width:520px;width:100%;">
+<body style="margin:0;padding:0;background:{tpl['outer_bg_color']};font-family:{font_stack};">
+{preheader_html}
+{rendered_custom}
+{fallback_unsub}
+</body>
+</html>"""
 
+    year = datetime.now(timezone.utc).year
+    title_text = heading or subject
+    hero = escape(title_text)
+    max_width = tpl["max_width"]
+    radius = tpl["border_radius"]
+    outer_bg = tpl["outer_bg_color"]
+    header_bg = tpl["header_bg_color"]
+    header_fg = tpl["header_text_color"]
+    accent = tpl["accent_color"]
+    header_align = tpl["header_align"]
+    heading_size = tpl["heading_size"]
+    body_bg = tpl["body_bg_color"]
+    body_fg = tpl["body_text_color"]
+    body_align = tpl["body_align"]
+    font_size = tpl["font_size"]
+
+    all_images = _normalize_broadcast_images(images, image_url)
+    hero_imgs = [img for img in all_images if img.get("placement") == "hero"]
+    top_imgs = [img for img in all_images if img.get("placement", "top") == "top"]
+    bottom_imgs = [img for img in all_images if img.get("placement") == "bottom"]
+    after_map: dict[int, list[dict]] = {}
+    for img in all_images:
+        if img.get("placement") == "after_paragraph" and img.get("after_paragraph"):
+            after_map.setdefault(int(img["after_paragraph"]), []).append(img)
+
+    hero_img_block = ""
+    if hero_imgs:
+        hero_img_block = (
+            '<div style="margin-top:20px;">'
+            f"{_render_image_group(hero_imgs, title_text, dark=True)}"
+            "</div>"
+        )
+    top_img_block = _render_image_group(top_imgs, title_text)
+
+    if body_html and body_html.strip():
+        sanitized = sanitize_email_html(body_html)
+        body_block, overflow_imgs = _inject_after_paragraphs_html(sanitized, after_map, title_text)
+    else:
+        body_block, overflow_imgs = _render_plain_body_with_images(
+            body,
+            after_map,
+            title_text,
+            text_color=body_fg,
+            font_size=font_size,
+            text_align=body_align,
+        )
+
+    bottom_img_block = _render_image_group(overflow_imgs + bottom_imgs, title_text)
+
+    cta = ""
+    if cta_label and cta_url:
+        cta_display = "block" if tpl["cta_full_width"] else "inline-block"
+        cta_width_css = "width:100%;box-sizing:border-box;text-align:center;" if tpl["cta_full_width"] else ""
+        cta = (
+            f'<div style="margin-top:16px;text-align:{tpl["cta_align"]};">'
+            f'<a href="{escape(cta_url, quote=True)}" '
+            f'style="display:{cta_display};{cta_width_css}padding:14px 28px;'
+            f'background:{tpl["cta_bg_color"]};color:{tpl["cta_text_color"]};'
+            f'font-size:14px;font-weight:700;text-decoration:none;'
+            f'border-radius:{tpl["cta_border_radius"]}px;letter-spacing:0.02em;">'
+            f'{escape(cta_label)} &rarr;</a></div>'
+        )
+
+    header_section = ""
+    if tpl["show_header"]:
+        brand_html = (
+            f'<img src="{escape(tpl["header_logo_url"], quote=True)}" '
+            f'alt="{escape(tpl["brand_name"])}" height="24" '
+            'style="display:block;height:24px;width:auto;border:0;" />'
+            if tpl.get("header_logo_url")
+            else escape(tpl["brand_name"])
+        )
+        badge_html = escape(tpl["header_badge"]) if tpl["header_badge"] else ""
+        eyebrow_html = (
+            f'<p style="margin:0 0 12px 0;color:{accent};font-size:12px;font-weight:800;'
+            f'letter-spacing:0.15em;text-transform:uppercase;">{escape(tpl["eyebrow"])}</p>'
+            if tpl.get("eyebrow")
+            else ""
+        )
+        if tpl["subtitle"] is None:
+            subtitle_content = f"{year} &nbsp;&middot;&nbsp; PREMIUM LOOPS &nbsp;&middot;&nbsp; DRONE PADS &nbsp;&middot;&nbsp; DRUM KITS"
+        elif tpl["subtitle"].strip():
+            subtitle_content = escape(tpl["subtitle"])
+        else:
+            subtitle_content = ""
+        subtitle_html = (
+            f'<p style="margin:16px 0 0 0;color:{header_fg};font-size:11px;'
+            f'letter-spacing:0.12em;text-transform:uppercase;opacity:0.85;">{subtitle_content}</p>'
+            if subtitle_content
+            else ""
+        )
+        header_section = f"""
       <!-- HEADER -->
-      <tr><td style="background:#0a0a0a;padding:24px 32px 0 32px;border-radius:8px 8px 0 0;">
+      <tr><td style="background:{header_bg};padding:24px 32px 0 32px;border-radius:{radius}px {radius}px 0 0;">
         <table width="100%" cellpadding="0" cellspacing="0">
           <tr>
-            <td style="color:#fff;font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;">KIDA</td>
-            <td align="right" style="color:#fff;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;">NEWS</td>
+            <td style="color:{header_fg};font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;">{brand_html}</td>
+            <td align="right" style="color:{header_fg};font-size:11px;letter-spacing:0.08em;text-transform:uppercase;">{badge_html}</td>
           </tr>
         </table>
       </td></tr>
 
       <!-- HERO -->
-      <tr><td style="background:#0a0a0a;padding:32px 32px 28px 32px;border-bottom:1px solid #1f1f1f;">
-        <p style="margin:0;font-size:34px;font-weight:800;line-height:1.15;color:#fff;letter-spacing:-0.02em;">{hero}</p>
-        <p style="margin:16px 0 0 0;color:#fff;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;">{year} &nbsp;&middot;&nbsp; PREMIUM LOOPS &nbsp;&middot;&nbsp; DRONE PADS &nbsp;&middot;&nbsp; DRUM KITS</p>
-      </td></tr>
+      <tr><td style="background:{header_bg};padding:32px 32px 28px 32px;border-bottom:1px solid #1f1f1f;text-align:{header_align};">
+        {eyebrow_html}
+        <p style="margin:0;font-size:{heading_size}px;font-weight:800;line-height:1.15;color:{header_fg};letter-spacing:-0.02em;">{hero}</p>
+        {subtitle_html}
+        {hero_img_block}
+      </td></tr>"""
+
+    body_radius = ""
+    if not tpl["show_header"] and not tpl["show_footer"]:
+        body_radius = f"border-radius:{radius}px;"
+    elif not tpl["show_header"]:
+        body_radius = f"border-radius:{radius}px {radius}px 0 0;"
+    elif not tpl["show_footer"]:
+        body_radius = f"border-radius:0 0 {radius}px {radius}px;"
+
+    footer_section = _render_broadcast_footer(tpl, unsubscribe_url=unsubscribe_url, radius=radius)
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:{outer_bg};font-family:{font_stack};">
+{preheader_html}
+<table width="100%" cellpadding="0" cellspacing="0" style="background:{outer_bg};font-family:{font_stack};">
+  <tr><td align="center" style="padding:32px 16px;">
+    <table width="{max_width}" cellpadding="0" cellspacing="0" style="max-width:{max_width}px;width:100%;font-family:{font_stack};">
+      {header_section}
 
       <!-- BODY -->
-      <tr><td style="background:#f2ede4;padding:36px 32px 32px 32px;">
-        {image_block}
-        {_broadcast_paragraphs(body)}
+      <tr><td style="background:{body_bg};padding:36px 32px 32px 32px;font-family:{font_stack};color:{body_fg};font-size:{font_size}px;text-align:{body_align};{body_radius}">
+        {top_img_block}
+        {body_block}
+        {bottom_img_block}
         {cta}
       </td></tr>
 
-      {_brand_footer()}
+      {footer_section}
 
     </table>
   </td></tr>
@@ -1937,11 +2287,21 @@ def broadcast_text(
     cta_label: str | None = None,
     cta_url: str | None = None,
     image_url: str | None = None,
+    body_html: str | None = None,
+    images: list[dict] | None = None,
+    font_family: str = "sans",
+    template: dict | None = None,
+    custom_html: str | None = None,
+    unsubscribe_url: str | None = None,
 ) -> str:
-    parts = [heading or subject, "", body]
+    plain = body.strip()
+    if not plain and (custom_html or body_html):
+        from app.utils.email_html_sanitizer import html_to_plain_text
+        plain = html_to_plain_text(custom_html or body_html or "")
+    parts = [heading or subject, "", plain]
     if cta_label and cta_url:
         parts += ["", f"{cta_label}: {cta_url}"]
-    return "\n".join(parts) + _text_footer()
+    return "\n".join(parts) + _text_footer(unsubscribe_url=unsubscribe_url)
 
 
 def _simple_notice_html(tag: str, hero_top: str, hero_accent: str, paragraphs: str) -> str:

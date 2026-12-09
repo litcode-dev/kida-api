@@ -671,6 +671,11 @@ def send_broadcast_email(
     cta_label: str | None = None,
     cta_url: str | None = None,
     image_url: str | None = None,
+    body_html: str | None = None,
+    images: list[dict] | None = None,
+    font_family: str = "sans",
+    template: dict | None = None,
+    custom_html: str | None = None,
 ):
     """Send an admin-authored announcement to a resolved audience.
 
@@ -698,8 +703,16 @@ def send_broadcast_email(
             log.info("broadcast_email.no_recipients", audience=audience)
             return
 
-        html = broadcast_html(subject, body, heading, cta_label, cta_url, image_url=image_url)
-        text = broadcast_text(subject, body, heading, cta_label, cta_url, image_url=image_url)
+        html = broadcast_html(
+            subject, body, heading, cta_label, cta_url,
+            image_url=image_url, body_html=body_html, images=images,
+            font_family=font_family, template=template, custom_html=custom_html,
+        )
+        text = broadcast_text(
+            subject, body, heading, cta_label, cta_url,
+            image_url=image_url, body_html=body_html, images=images,
+            font_family=font_family, template=template, custom_html=custom_html,
+        )
 
         for email in recipients:
             await send_email(to=email, subject=subject, html=html, text=text)

@@ -2,8 +2,8 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, func, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -29,7 +29,18 @@ class EmailBroadcast(Base):
     subject: Mapped[str] = mapped_column(String(200), nullable=False, default="", server_default="")
     heading: Mapped[str | None] = mapped_column(String(120), nullable=True)
     body: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    body_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    custom_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    font_family: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="sans", server_default="sans"
+    )
+    template: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
     image_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    images: Mapped[list[dict]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
     cta_label: Mapped[str | None] = mapped_column(String(60), nullable=True)
     cta_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     audience: Mapped[str] = mapped_column(

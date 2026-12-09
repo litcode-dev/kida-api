@@ -23,14 +23,19 @@ from app.schemas.drone_pad import (
 from app.schemas.drum_kit import DrumKitCreate, DrumKitFilter, DrumKitResponse, DrumKitUpdate
 from app.schemas.producer_analytics import AnalyticsPeriod, AnalyticsParams
 from app.schemas.broadcast import (
+    BroadcastAlignment,
     BroadcastAudience,
     BroadcastDraftCreate,
     BroadcastDraftPreviewRequest,
     BroadcastDraftUpdate,
+    BroadcastFontFamily,
+    BroadcastImageLayout,
+    BroadcastImagePlacement,
     BroadcastPreviewRequest,
     BroadcastRequest,
     BroadcastResponse,
     BroadcastStatus,
+    BroadcastTemplateConfig,
 )
 from app.schemas.upload import PresignUploadRequest
 from app.schemas.subscription import (
@@ -166,6 +171,80 @@ async def broadcast_recipient_count(
     return success({"audience": audience.value, "recipients": total})
 
 
+def _broadcast_extra_kwargs(payload: BroadcastRequest | BroadcastDraftCreate) -> dict:
+    """Only pass rich/image/template kwargs when set so simple payloads keep the legacy signature."""
+    kwargs: dict = {}
+    if payload.image_url:
+        kwargs["image_url"] = payload.image_url
+    if payload.body_html:
+        kwargs["body_html"] = payload.body_html
+    if payload.custom_html:
+        kwargs["custom_html"] = payload.custom_html
+    if payload.images:
+        kwargs["images"] = [img.model_dump(mode="json") for img in payload.images]
+    if payload.font_family.value != "sans":
+        kwargs["font_family"] = payload.font_family.value
+    if payload.template is not None:
+        kwargs["template"] = payload.template.model_dump(mode="json")
+    return kwargs
+
+
+@router.get(
+    "/email/broadcast/template-defaults",
+    summary="Get default broadcast template theme and options",
+    description=(
+        "Returns the default `template` configuration (colors, spacing, typography, "
+        "CTA, header, and footer defaults) plus allowed enum values so the admin "
+        "customizer UI can initialize its controls from the backend."
+    ),
+    responses={403: {"description": "Admin role required"}},
+)
+@limiter.limit("60/minute")
+async def get_broadcast_template_defaults(
+    request: Request,
+    admin=Depends(require_admin),
+):
+    return success({
+        "template": BroadcastTemplateConfig().model_dump(mode="json"),
+        "font_families": [f.value for f in BroadcastFontFamily],
+        "alignments": [a.value for a in BroadcastAlignment],
+        "image_placements": [p.value for p in BroadcastImagePlacement],
+        "image_layouts": [l.value for l in BroadcastImageLayout],
+        "audiences": [a.value for a in BroadcastAudience],
+    })
+
+
+@router.post(
+    "/email/broadcast/render",
+    summary="Render a broadcast HTML preview without sending",
+    description=(
+        "Returns the rendered `html` and plain `text` for live `<iframe srcDoc>` "
+        "preview in the admin template customizer. Accepts incomplete drafts; "
+        "sends no email and saves nothing."
+    ),
+    responses={
+        403: {"description": "Admin role required"},
+        422: {"description": "Invalid payload"},
+    },
+)
+@limiter.limit("60/minute")
+async def render_broadcast_preview(
+    request: Request,
+    body: BroadcastDraftCreate,
+    admin=Depends(require_admin),
+):
+    from app.services.email_service import broadcast_html, broadcast_text
+
+    extra = _broadcast_extra_kwargs(body)
+    html = broadcast_html(
+        body.subject, body.body, body.heading, body.cta_label, body.cta_url, **extra,
+    )
+    text = broadcast_text(
+        body.subject, body.body, body.heading, body.cta_label, body.cta_url, **extra,
+    )
+    return success({"html": html, "text": text})
+
+
 @router.post(
     "/email/broadcast/image",
     summary="Upload a broadcast banner image",
@@ -193,6 +272,31 @@ async def upload_broadcast_image(
 
 
 @router.post(
+    "/email/broadcast/images",
+    summary="Upload multiple broadcast images",
+    description=(
+        "Uploads up to 10 JPEG, PNG, GIF, or WebP images (max 5 MB each) in a single "
+        "multipart request and returns their public URLs to arrange in `images`."
+    ),
+    responses={
+        403: {"description": "Admin role required"},
+        413: {"description": "An image exceeds 5 MB limit"},
+        422: {"description": "Too many files, empty file, or unsupported format"},
+        503: {"description": "S3_CLOUDFRONT_URL is not configured"},
+    },
+)
+@limiter.limit("20/minute")
+async def upload_broadcast_images(
+    request: Request,
+    files: list[UploadFile] = File(...),
+    admin=Depends(require_admin),
+):
+    uploaded = await broadcast_service.upload_broadcast_images(files)
+    log.info("admin.broadcast_images_uploaded", admin_id=str(admin.id), count=len(uploaded))
+    return success({"images": uploaded}, f"{len(uploaded)} image(s) uploaded")
+
+
+@router.post(
     "/email/broadcast/preview",
     summary="Preview a broadcast",
     description=(
@@ -214,16 +318,15 @@ async def preview_broadcast(
 ):
     from app.services.email_service import send_email, broadcast_html, broadcast_text
 
+    extra = _broadcast_extra_kwargs(body)
     await send_email(
         to=body.to,
         subject=f"[Preview] {body.subject}",
         html=broadcast_html(
-            body.subject, body.body, body.heading, body.cta_label, body.cta_url,
-            image_url=body.image_url,
+            body.subject, body.body, body.heading, body.cta_label, body.cta_url, **extra,
         ),
         text=broadcast_text(
-            body.subject, body.body, body.heading, body.cta_label, body.cta_url,
-            image_url=body.image_url,
+            body.subject, body.body, body.heading, body.cta_label, body.cta_url, **extra,
         ),
     )
     total = await broadcast_service.count_recipients(db, body.audience)
@@ -263,7 +366,6 @@ async def send_broadcast(
 
     record = await broadcast_service.record_sent_broadcast(db, body, total, admin.id)
 
-    kwargs = {"image_url": body.image_url} if body.image_url else {}
     send_broadcast_email.delay(
         body.subject,
         body.body,
@@ -271,7 +373,7 @@ async def send_broadcast(
         body.heading,
         body.cta_label,
         body.cta_url,
-        **kwargs,
+        **_broadcast_extra_kwargs(body),
     )
     log.info(
         "admin.broadcast_queued",
@@ -432,16 +534,17 @@ async def preview_broadcast_draft(
 
     row = await broadcast_service.get_broadcast(db, broadcast_id)
     payload = broadcast_service.validate_for_send(row)
+    extra = _broadcast_extra_kwargs(payload)
     await send_email(
         to=body.to,
         subject=f"[Preview] {payload.subject}",
         html=broadcast_html(
             payload.subject, payload.body, payload.heading, payload.cta_label, payload.cta_url,
-            image_url=payload.image_url,
+            **extra,
         ),
         text=broadcast_text(
             payload.subject, payload.body, payload.heading, payload.cta_label, payload.cta_url,
-            image_url=payload.image_url,
+            **extra,
         ),
     )
     total = await broadcast_service.count_recipients(db, payload.audience)
@@ -473,7 +576,6 @@ async def send_broadcast_draft(
     admin=Depends(require_admin),
 ):
     row, payload, total = await broadcast_service.send_draft(db, broadcast_id)
-    kwargs = {"image_url": payload.image_url} if payload.image_url else {}
     send_broadcast_email.delay(
         payload.subject,
         payload.body,
@@ -481,7 +583,7 @@ async def send_broadcast_draft(
         payload.heading,
         payload.cta_label,
         payload.cta_url,
-        **kwargs,
+        **_broadcast_extra_kwargs(payload),
     )
     log.info(
         "admin.broadcast_draft_sent",

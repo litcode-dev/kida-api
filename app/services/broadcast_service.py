@@ -32,6 +32,7 @@ from app.schemas.broadcast import (
 from app.services import s3_service
 
 MAX_BROADCAST_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_BROADCAST_IMAGES_PER_REQUEST = 10
 
 
 def _detect_image_format(data: bytes) -> tuple[str, str] | None:
@@ -86,6 +87,53 @@ async def upload_broadcast_image(file: UploadFile) -> dict:
     }
 
 
+async def upload_broadcast_images(files: list[UploadFile]) -> list[dict]:
+    """Validate and upload multiple broadcast images (up to 10 per request)."""
+    if not files:
+        raise AppError("At least one image file is required", status_code=422)
+    if len(files) > MAX_BROADCAST_IMAGES_PER_REQUEST:
+        raise AppError(
+            f"At most {MAX_BROADCAST_IMAGES_PER_REQUEST} images can be uploaded at once",
+            status_code=422,
+        )
+
+    base = (get_settings().s3_cloudfront_url or "").rstrip("/")
+    if not base:
+        raise AppError(
+            "Broadcast image uploads require S3_CLOUDFRONT_URL to be configured",
+            status_code=503,
+        )
+
+    prepared: list[tuple[bytes, str, str]] = []
+    for file in files:
+        data = await file.read(MAX_BROADCAST_IMAGE_BYTES + 1)
+        if not data:
+            raise AppError("One of the image files is empty", status_code=422)
+        if len(data) > MAX_BROADCAST_IMAGE_BYTES:
+            raise AppError("Image exceeds 5 MB limit", status_code=413)
+        detected = _detect_image_format(data)
+        if detected is None:
+            raise AppError(
+                "Unsupported image format — upload JPEG, PNG, GIF, or WebP images",
+                status_code=422,
+            )
+        prepared.append((data, detected[0], detected[1]))
+
+    results: list[dict] = []
+    for data, content_type, ext in prepared:
+        key = s3_service.s3_key_for_broadcast_image(
+            str(uuid.uuid4()), ext, s3_service.content_digest(data)
+        )
+        await s3_service.upload_bytes(key, data, content_type)
+        results.append({
+            "image_url": f"{base}/{key}",
+            "s3_key": key,
+            "content_type": content_type,
+            "size": len(data),
+        })
+    return results
+
+
 async def _unsubscribed_emails(db: AsyncSession) -> set[str]:
     rows = await db.scalars(
         select(NewsletterSubscriber.email).where(NewsletterSubscriber.is_active.is_(False))
@@ -125,7 +173,12 @@ async def create_draft(
         subject=data.subject,
         heading=data.heading,
         body=data.body,
+        body_html=data.body_html,
+        custom_html=data.custom_html,
+        font_family=data.font_family.value,
+        template=data.template.model_dump(mode="json") if data.template else {},
         image_url=data.image_url,
+        images=[img.model_dump(mode="json") for img in data.images],
         cta_label=data.cta_label,
         cta_url=data.cta_url,
         audience=data.audience.value,
@@ -184,10 +237,20 @@ async def update_draft(
         row.subject = data.subject or ""
     if "body" in fields:
         row.body = data.body or ""
+    if "body_html" in fields:
+        row.body_html = data.body_html
+    if "custom_html" in fields:
+        row.custom_html = data.custom_html
+    if "font_family" in fields and data.font_family is not None:
+        row.font_family = data.font_family.value
+    if "template" in fields:
+        row.template = data.template.model_dump(mode="json") if data.template else {}
     if "heading" in fields:
         row.heading = data.heading
     if "image_url" in fields:
         row.image_url = data.image_url
+    if "images" in fields:
+        row.images = [img.model_dump(mode="json") for img in (data.images or [])]
     if "cta_label" in fields:
         row.cta_label = data.cta_label
     if "cta_url" in fields:
@@ -216,7 +279,12 @@ def validate_for_send(row: EmailBroadcast) -> BroadcastRequest:
             subject=row.subject,
             heading=row.heading,
             body=row.body,
+            body_html=row.body_html,
+            custom_html=row.custom_html,
+            font_family=row.font_family or "sans",
+            template=row.template or None,
             image_url=row.image_url,
+            images=row.images or [],
             cta_label=row.cta_label,
             cta_url=row.cta_url,
             audience=BroadcastAudience(row.audience),
@@ -268,7 +336,12 @@ async def record_sent_broadcast(
         subject=payload.subject,
         heading=payload.heading,
         body=payload.body,
+        body_html=payload.body_html,
+        custom_html=payload.custom_html,
+        font_family=payload.font_family.value,
+        template=payload.template.model_dump(mode="json") if payload.template else {},
         image_url=payload.image_url,
+        images=[img.model_dump(mode="json") for img in payload.images],
         cta_label=payload.cta_label,
         cta_url=payload.cta_url,
         audience=payload.audience.value,
