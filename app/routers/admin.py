@@ -123,6 +123,32 @@ async def broadcast_recipient_count(
 
 
 @router.post(
+    "/email/broadcast/image",
+    summary="Upload a broadcast banner image",
+    description=(
+        "Uploads a JPEG, PNG, GIF, or WebP image (max 5 MB) to public storage and "
+        "returns its `image_url` to pass into `/admin/email/broadcast/preview` and "
+        "`/admin/email/broadcast`."
+    ),
+    responses={
+        403: {"description": "Admin role required"},
+        413: {"description": "Image exceeds 5 MB limit"},
+        422: {"description": "Empty or unsupported image format"},
+        503: {"description": "S3_CLOUDFRONT_URL is not configured"},
+    },
+)
+@limiter.limit("20/minute")
+async def upload_broadcast_image(
+    request: Request,
+    file: UploadFile = File(...),
+    admin=Depends(require_admin),
+):
+    result = await broadcast_service.upload_broadcast_image(file)
+    log.info("admin.broadcast_image_uploaded", admin_id=str(admin.id), key=result["s3_key"])
+    return success(result, "Image uploaded")
+
+
+@router.post(
     "/email/broadcast/preview",
     summary="Preview a broadcast",
     description=(
@@ -147,8 +173,14 @@ async def preview_broadcast(
     await send_email(
         to=body.to,
         subject=f"[Preview] {body.subject}",
-        html=broadcast_html(body.subject, body.body, body.heading, body.cta_label, body.cta_url),
-        text=broadcast_text(body.subject, body.body, body.heading, body.cta_label, body.cta_url),
+        html=broadcast_html(
+            body.subject, body.body, body.heading, body.cta_label, body.cta_url,
+            image_url=body.image_url,
+        ),
+        text=broadcast_text(
+            body.subject, body.body, body.heading, body.cta_label, body.cta_url,
+            image_url=body.image_url,
+        ),
     )
     total = await broadcast_service.count_recipients(db, body.audience)
     return success(
@@ -185,6 +217,7 @@ async def send_broadcast(
     if total == 0:
         raise AppError("No recipients for this audience", status_code=422)
 
+    kwargs = {"image_url": body.image_url} if body.image_url else {}
     send_broadcast_email.delay(
         body.subject,
         body.body,
@@ -192,6 +225,7 @@ async def send_broadcast(
         body.heading,
         body.cta_label,
         body.cta_url,
+        **kwargs,
     )
     log.info(
         "admin.broadcast_queued",

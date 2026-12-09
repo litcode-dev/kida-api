@@ -1867,12 +1867,20 @@ def broadcast_html(
     heading: str | None = None,
     cta_label: str | None = None,
     cta_url: str | None = None,
+    image_url: str | None = None,
 ) -> str:
     """An admin-authored announcement in the Kida shell."""
     from html import escape
 
     year = datetime.now(timezone.utc).year
     hero = escape(heading or subject)
+    image_block = ""
+    if image_url:
+        image_block = (
+            f'<img src="{escape(image_url, quote=True)}" alt="{hero}" '
+            'width="456" style="display:block;width:100%;max-width:456px;height:auto;'
+            'margin:0 0 24px 0;border-radius:6px;border:0;" />'
+        )
     cta = ""
     if cta_label and cta_url:
         cta = (
@@ -1908,6 +1916,7 @@ def broadcast_html(
 
       <!-- BODY -->
       <tr><td style="background:#f2ede4;padding:36px 32px 32px 32px;">
+        {image_block}
         {_broadcast_paragraphs(body)}
         {cta}
       </td></tr>
@@ -1927,6 +1936,7 @@ def broadcast_text(
     heading: str | None = None,
     cta_label: str | None = None,
     cta_url: str | None = None,
+    image_url: str | None = None,
 ) -> str:
     parts = [heading or subject, "", body]
     if cta_label and cta_url:

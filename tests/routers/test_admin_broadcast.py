@@ -221,7 +221,7 @@ async def test_preview_sends_only_to_the_given_address(client, db_session):
 # Plain sync tests: the Celery task calls asyncio.run, which cannot nest inside
 # the loop pytest-asyncio runs async tests on.
 
-def _run_task(monkeypatch, recipients):
+def _run_task(monkeypatch, recipients, image_url=None):
     from app.tasks import notification_tasks
 
     monkeypatch.setattr(
@@ -237,7 +237,9 @@ def _run_task(monkeypatch, recipients):
     # The task opens its own session; nothing here should reach a database.
     monkeypatch.setattr("app.database.AsyncSessionLocal", MagicMock(return_value=AsyncMock()))
 
-    notification_tasks.send_broadcast_email("Subject", "Body line.", "all", "Heading")
+    notification_tasks.send_broadcast_email(
+        "Subject", "Body line.", "all", "Heading", image_url=image_url
+    )
     return sent
 
 
@@ -251,7 +253,158 @@ def test_task_sends_to_every_resolved_recipient(monkeypatch):
     assert len({s["html"] for s in sent}) == 1
     assert "Body line." in sent[0]["text"]
     assert "Heading" in sent[0]["html"]
+    assert 'width="456"' not in sent[0]["html"]
+
+
+def test_task_embeds_banner_image_when_provided(monkeypatch):
+    url = "https://cdn.kida.test/broadcasts/images/banner.png"
+    sent = _run_task(monkeypatch, ["a@test.com"], image_url=url)
+
+    assert len(sent) == 1
+    assert f'<img src="{url}"' in sent[0]["html"]
 
 
 def test_task_with_no_recipients_sends_nothing(monkeypatch):
     assert _run_task(monkeypatch, []) == []
+
+
+# ── Image upload & embedding ─────────────────────────────────────────────────
+
+IMAGE_UPLOAD = "/api/v1/admin/email/broadcast/image"
+TINY_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+TINY_JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
+
+
+@pytest.mark.asyncio
+async def test_broadcast_image_upload_requires_admin(client, db_session):
+    caller = await _make_user(db_session, role=UserRole.producer)
+    resp = await client.post(
+        IMAGE_UPLOAD,
+        files={"file": ("banner.png", TINY_PNG, "image/png")},
+        headers=_headers(caller),
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_broadcast_image_upload_returns_public_url(client, db_session, monkeypatch):
+    admin = await _make_user(db_session, role=UserRole.admin)
+    uploaded = []
+
+    async def _fake_upload(key, data, content_type):
+        uploaded.append((key, data, content_type))
+        return key
+
+    monkeypatch.setattr("app.services.s3_service.upload_bytes", _fake_upload)
+    monkeypatch.setattr(
+        "app.services.broadcast_service.get_settings",
+        lambda: MagicMock(s3_cloudfront_url="https://cdn.kida.test/"),
+    )
+
+    resp = await client.post(
+        IMAGE_UPLOAD,
+        files={"file": ("promo.jpg", TINY_JPEG, "image/jpeg")},
+        headers=_headers(admin),
+    )
+
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["s3_key"].startswith("broadcasts/images/")
+    assert data["s3_key"].endswith(".jpg")
+    assert data["image_url"] == f"https://cdn.kida.test/{data['s3_key']}"
+    assert data["content_type"] == "image/jpeg"
+    assert data["size"] == len(TINY_JPEG)
+    assert len(uploaded) == 1 and uploaded[0][2] == "image/jpeg"
+
+
+@pytest.mark.asyncio
+async def test_broadcast_image_upload_rejects_unsupported_and_svg(client, db_session, monkeypatch):
+    admin = await _make_user(db_session, role=UserRole.admin)
+    monkeypatch.setattr(
+        "app.services.broadcast_service.get_settings",
+        lambda: MagicMock(s3_cloudfront_url="https://cdn.kida.test"),
+    )
+
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    resp = await client.post(
+        IMAGE_UPLOAD,
+        files={"file": ("bad.svg", svg, "image/svg+xml")},
+        headers=_headers(admin),
+    )
+    assert resp.status_code == 422
+
+    empty = await client.post(
+        IMAGE_UPLOAD,
+        files={"file": ("empty.png", b"", "image/png")},
+        headers=_headers(admin),
+    )
+    assert empty.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_broadcast_image_upload_rejects_oversized_file(client, db_session, monkeypatch):
+    admin = await _make_user(db_session, role=UserRole.admin)
+    monkeypatch.setattr(
+        "app.services.broadcast_service.get_settings",
+        lambda: MagicMock(s3_cloudfront_url="https://cdn.kida.test"),
+    )
+    too_big = TINY_PNG + (b"\x00" * broadcast_service.MAX_BROADCAST_IMAGE_BYTES)
+
+    resp = await client.post(
+        IMAGE_UPLOAD,
+        files={"file": ("huge.png", too_big, "image/png")},
+        headers=_headers(admin),
+    )
+    assert resp.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_broadcast_image_upload_requires_cloudfront_url(client, db_session, monkeypatch):
+    admin = await _make_user(db_session, role=UserRole.admin)
+    monkeypatch.setattr(
+        "app.services.broadcast_service.get_settings",
+        lambda: MagicMock(s3_cloudfront_url=""),
+    )
+
+    resp = await client.post(
+        IMAGE_UPLOAD,
+        files={"file": ("banner.png", TINY_PNG, "image/png")},
+        headers=_headers(admin),
+    )
+    assert resp.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_broadcast_and_preview_accept_image_url_and_reject_bad_scheme(client, db_session):
+    admin = await _make_user(db_session, role=UserRole.admin)
+    url = "https://cdn.kida.test/broadcasts/images/flyer.png"
+
+    bad = await client.post(
+        BROADCAST, json=_payload(image_url="javascript:alert(1)"), headers=_headers(admin)
+    )
+    assert bad.status_code == 422
+
+    sent = []
+
+    async def _capture(**kw):
+        sent.append(kw)
+
+    with patch("app.services.email_service.send_email", new=_capture):
+        preview = await client.post(
+            "/api/v1/admin/email/broadcast/preview",
+            json=_payload(to="check@test.com", image_url=url),
+            headers=_headers(admin),
+        )
+    assert preview.status_code == 200
+    assert f'<img src="{url}"' in sent[0]["html"]
+
+    with patch("app.routers.admin.send_broadcast_email") as task:
+        queued = await client.post(
+            BROADCAST,
+            json=_payload(image_url=url),
+            headers=_headers(admin),
+        )
+    assert queued.status_code == 200
+    task.delay.assert_called_once_with(
+        "New drop", "We shipped something.", "all", None, None, None, image_url=url,
+    )

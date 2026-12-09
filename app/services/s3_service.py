@@ -303,3 +303,7 @@ def s3_key_for_drum_sample_preview(sample_id: str) -> str:
 
 def s3_key_for_drum_kit_thumbnail(kit_id: str, ext: str = "jpg", digest: str | None = None) -> str:
     return _thumbnail_key("drum-kits/thumbnails", kit_id, ext, digest)
+
+
+def s3_key_for_broadcast_image(image_id: str, ext: str, digest: str) -> str:
+    return f"broadcasts/images/{image_id}_{digest}.{ext}"
