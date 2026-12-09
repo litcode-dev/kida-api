@@ -15,6 +15,7 @@ from app.schemas.user import (
     UserRegister, UserLogin, UserResponse, TokenResponse,
     RefreshRequest, OAuthCallbackRequest, GoogleTokenRequest, AppleTokenRequest, DeleteAccountRequest,
     VerifyEmailRequest, ResendVerificationRequest,
+    ForgotPasswordRequest, ResetPasswordRequest,
     DeletionRequestCreate, DeletionRequestConfirm,
 )
 from app.schemas.common import success
@@ -123,6 +124,50 @@ async def resend_verification(
         from app.tasks.notification_tasks import send_verification_email
         send_verification_email.delay(user_id, code, auth_service.VERIFY_CODE_TTL_MINUTES)
     return success(message="If your email is registered and unverified, a new verification code has been sent.")
+
+
+@router.post(
+    "/forgot-password",
+    summary="Request a password reset code",
+    description=(
+        "Emails a 6-digit code to the address if it belongs to an account. "
+        "Redeem it at `/auth/reset-password` within "
+        f"{auth_service.RESET_CODE_TTL_MINUTES} minutes.\n\n"
+        "Always returns the same response whether or not the address is "
+        "registered, so this cannot be used to test who has an account."
+    ),
+)
+@limiter.limit("5/minute")
+async def forgot_password(
+    request: Request,
+    body: ForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+):
+    await auth_service.request_password_reset(db, redis, body.email)
+    return success(message="If that email is registered, a password reset code has been sent.")
+
+
+@router.post(
+    "/reset-password",
+    summary="Set a new password with a reset code",
+    description=(
+        "Redeems the code from `/auth/forgot-password` and sets `new_password` "
+        "(at least 8 characters). Every existing session is signed out; log in "
+        "again with the new password.\n\n"
+        f"A code is invalidated after {auth_service.RESET_MAX_ATTEMPTS} wrong "
+        "attempts; request a new one."
+    ),
+)
+@limiter.limit("10/minute")
+async def reset_password(
+    request: Request,
+    body: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+):
+    await auth_service.reset_password(db, redis, body.email, body.code, body.new_password)
+    return success(message="Password reset. Log in with your new password.")
 
 
 @router.post("/login")

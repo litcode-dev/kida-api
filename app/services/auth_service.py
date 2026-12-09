@@ -25,6 +25,15 @@ VERIFY_PREFIX = "email_verify:"
 VERIFY_COOLDOWN_PREFIX = "email_verify_cooldown:"
 VERIFY_CODE_TTL_MINUTES = 15
 VERIFY_RESEND_COOLDOWN_SECONDS = 60
+RESET_PREFIX = "password_reset:"
+RESET_COOLDOWN_PREFIX = "password_reset_cooldown:"
+RESET_ATTEMPTS_PREFIX = "password_reset_attempts:"
+RESET_CODE_TTL_MINUTES = 15
+RESET_RESEND_COOLDOWN_SECONDS = 60
+# Wrong guesses allowed against one code before it is burned. A 6-digit code
+# is only safe because it can't be brute-forced; the per-IP rate limit alone
+# doesn't stop guesses spread across many addresses.
+RESET_MAX_ATTEMPTS = 5
 
 
 def _deletion_actors() -> dict:
@@ -310,6 +319,79 @@ async def resend_verification_on_login(db: AsyncSession, redis: Redis, email: st
     from app.tasks.notification_tasks import send_verification_email
     send_verification_email.delay(str(user.id), code, VERIFY_CODE_TTL_MINUTES)
     log.info("verification_code.resent_on_login", user_id=str(user.id), email=user.email)
+
+
+async def request_password_reset(db: AsyncSession, redis: Redis, email: str) -> None:
+    """Email a 6-digit reset code to the account at ``email``, if there is one.
+
+    Silent in every case — unknown address, suspended account, cooldown still
+    running — so the endpoint answers the same way whether or not the address
+    is registered. Works for OAuth-only accounts too: proving control of the
+    inbox is the same proof the provider gave, so it may set a first password.
+    """
+    user = await db.scalar(select(User).where(User.email == email))
+    if not user or user.is_suspended:
+        return
+    uid = str(user.id)
+    if await redis.get(f"{RESET_COOLDOWN_PREFIX}{uid}"):
+        return
+
+    code = _generate_verification_code()
+    await redis.setex(f"{RESET_PREFIX}{uid}", RESET_CODE_TTL_MINUTES * 60, code)
+    await redis.delete(f"{RESET_ATTEMPTS_PREFIX}{uid}")
+    await redis.setex(f"{RESET_COOLDOWN_PREFIX}{uid}", RESET_RESEND_COOLDOWN_SECONDS, "1")
+    try:
+        from app.tasks.notification_tasks import send_password_reset_email
+        send_password_reset_email.delay(uid, code, RESET_CODE_TTL_MINUTES)
+    except Exception as exc:  # noqa: BLE001 - the response must not reveal the account
+        log.error("password_reset_email.enqueue_failed", user_id=uid, error=str(exc))
+        return
+    log.info("password_reset.code_issued", user_id=uid)
+
+
+async def reset_password(
+    db: AsyncSession, redis: Redis, email: str, code: str, new_password: str
+) -> User:
+    """Redeem a reset code and set a new password.
+
+    Every existing session is signed out, so whoever prompted the reset loses
+    access. The code also proves the inbox, so an unverified account becomes
+    verified.
+    """
+    invalid = AppError("Invalid or expired reset code", status_code=400)
+    user = await db.scalar(select(User).where(User.email == email))
+    if not user or user.is_suspended:
+        raise invalid
+    uid = str(user.id)
+    key = f"{RESET_PREFIX}{uid}"
+    stored = _as_str(await redis.get(key))
+    if stored is None:
+        raise invalid
+
+    if not secrets.compare_digest(stored, code):
+        attempts_key = f"{RESET_ATTEMPTS_PREFIX}{uid}"
+        attempts = int(await redis.incr(attempts_key))
+        await redis.expire(attempts_key, RESET_CODE_TTL_MINUTES * 60)
+        if attempts >= RESET_MAX_ATTEMPTS:
+            await redis.delete(key, attempts_key)
+            log.warning("password_reset.code_burned", user_id=uid)
+        raise invalid
+
+    user.password_hash = await hash_password(new_password)
+    user.is_verified = True
+    await db.commit()
+    await db.refresh(user)
+    await redis.delete(key, f"{RESET_ATTEMPTS_PREFIX}{uid}")
+    await revoke_all_refresh_tokens(redis, uid)
+    # The password is already changed; a broker outage must not report that
+    # as a failure the user would retry with a now-spent code.
+    try:
+        from app.tasks.notification_tasks import send_password_changed_email
+        send_password_changed_email.delay(uid)
+    except Exception as exc:  # noqa: BLE001 - the reset has already happened
+        log.error("password_changed_email.enqueue_failed", user_id=uid, error=str(exc))
+    log.info("password_reset.completed", user_id=uid)
+    return user
 
 
 async def authenticate_user(db: AsyncSession, email: str, password: str) -> User:

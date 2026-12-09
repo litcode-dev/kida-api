@@ -45,6 +45,11 @@ class FakeRedis:
                 removed += 1
         return removed
 
+    async def incr(self, key):
+        value = int(self.store.get(key, 0)) + 1
+        self.store[key] = str(value)
+        return value
+
     async def exists(self, key):
         return 1 if key in self.store or key in self.sets else 0
 

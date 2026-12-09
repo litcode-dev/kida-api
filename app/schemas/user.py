@@ -5,6 +5,19 @@ from app.models.user import UserRole
 from app.utils.email_domains import is_undeliverable_domain
 
 
+def _check_password_strength(v: str) -> str:
+    if len(v) < 8:
+        raise ValueError("Password must be at least 8 characters")
+    return v
+
+
+def _check_six_digit_code(v: str) -> str:
+    v = v.strip()
+    if not (v.isdigit() and len(v) == 6):
+        raise ValueError("Code must be 6 digits")
+    return v
+
+
 class UserRegister(BaseModel):
     email: EmailStr
     password: str
@@ -23,9 +36,7 @@ class UserRegister(BaseModel):
     @field_validator("password")
     @classmethod
     def password_strength(cls, v: str) -> str:
-        if len(v) < 8:
-            raise ValueError("Password must be at least 8 characters")
-        return v
+        return _check_password_strength(v)
 
 
 class UserLogin(BaseModel):
@@ -54,14 +65,31 @@ class VerifyEmailRequest(BaseModel):
     @field_validator("code")
     @classmethod
     def code_format(cls, v: str) -> str:
-        v = v.strip()
-        if not (v.isdigit() and len(v) == 6):
-            raise ValueError("Code must be 6 digits")
-        return v
+        return _check_six_digit_code(v)
 
 
 class ResendVerificationRequest(BaseModel):
     email: EmailStr
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    code: str
+    new_password: str
+
+    @field_validator("code")
+    @classmethod
+    def code_format(cls, v: str) -> str:
+        return _check_six_digit_code(v)
+
+    @field_validator("new_password")
+    @classmethod
+    def password_strength(cls, v: str) -> str:
+        return _check_password_strength(v)
 
 
 class SuspendRequest(BaseModel):

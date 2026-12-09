@@ -64,6 +64,62 @@ def send_verification_email(user_id: str, code: str, ttl_minutes: int):
 
 
 @celery_app.task
+def send_password_reset_email(user_id: str, code: str, ttl_minutes: int):
+    log.info("password_reset_email.task_started", user_id=user_id)
+
+    async def _run():
+        from app.database import AsyncSessionLocal
+        from app.models.user import User
+        from app.services.email_service import send_email, password_reset_html, password_reset_text
+        import uuid
+
+        async with AsyncSessionLocal() as db:
+            user = await db.get(User, uuid.UUID(user_id))
+            if not user:
+                log.warning("password_reset_email.user_not_found", user_id=user_id)
+                return
+            await send_email(
+                to=user.email,
+                subject="Reset your Kida password",
+                html=password_reset_html(user.full_name, code, ttl_minutes),
+                text=password_reset_text(user.full_name, code, ttl_minutes),
+            )
+            log.info("password_reset_email.done", user_id=user_id)
+
+    asyncio.run(_run())
+
+
+@celery_app.task
+def send_password_changed_email(user_id: str):
+    """Tell the account holder their password changed, so a reset they didn't
+    start doesn't go unnoticed."""
+    log.info("password_changed_email.task_started", user_id=user_id)
+
+    async def _run():
+        from app.database import AsyncSessionLocal
+        from app.models.user import User
+        from app.services.email_service import (
+            send_email, password_changed_html, password_changed_text,
+        )
+        import uuid
+
+        async with AsyncSessionLocal() as db:
+            user = await db.get(User, uuid.UUID(user_id))
+            if not user:
+                log.warning("password_changed_email.user_not_found", user_id=user_id)
+                return
+            await send_email(
+                to=user.email,
+                subject="Your Kida password was changed",
+                html=password_changed_html(user.full_name),
+                text=password_changed_text(user.full_name),
+            )
+            log.info("password_changed_email.done", user_id=user_id)
+
+    asyncio.run(_run())
+
+
+@celery_app.task
 def send_new_user_admin_notification(user_id: str):
     """Tell the team inbox that a new account was created.
 
