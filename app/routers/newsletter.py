@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.database import get_db
 from app.models.newsletter import NewsletterSubscriber
@@ -39,34 +39,37 @@ class SubscribeRequest(BaseModel):
     },
 )
 async def subscribe(body: SubscribeRequest, db: AsyncSession = Depends(get_db)):
+    address = body.email.strip().lower()
     existing = await db.scalar(
-        select(NewsletterSubscriber).where(NewsletterSubscriber.email == body.email)
+        select(NewsletterSubscriber).where(
+            func.lower(NewsletterSubscriber.email) == address
+        )
     )
 
     if existing:
         if existing.is_active:
-            return success(message="Already subscribed", data={"email": body.email})
+            return success(message="Already subscribed", data={"email": address})
         existing.is_active = True
         existing.unsubscribed_at = None
         await db.commit()
         await send_email(
-            to=body.email,
+            to=address,
             subject="You're back on the Kida newsletter",
-            html=newsletter_subscribe_html(body.email),
-            text=newsletter_subscribe_text(body.email),
+            html=newsletter_subscribe_html(address),
+            text=newsletter_subscribe_text(address),
         )
-        return success(message="Subscription reactivated", data={"email": body.email})
+        return success(message="Subscription reactivated", data={"email": address})
 
-    subscriber = NewsletterSubscriber(email=body.email)
+    subscriber = NewsletterSubscriber(email=address)
     db.add(subscriber)
     await db.commit()
     await send_email(
-        to=body.email,
+        to=address,
         subject="You're subscribed to Kida",
-        html=newsletter_subscribe_html(body.email),
-        text=newsletter_subscribe_text(body.email),
+        html=newsletter_subscribe_html(address),
+        text=newsletter_subscribe_text(address),
     )
-    return success(message="Subscribed successfully", data={"email": body.email})
+    return success(message="Subscribed successfully", data={"email": address})
 
 
 @router.post(

@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import get_settings
 from app.models.user import User, UserRole
 from app.models.newsletter import NewsletterSubscriber
+from app.services import newsletter_service
 from app.exceptions import UnauthorizedError, ConflictError, EmailNotVerifiedError, AppError
 
 settings = get_settings()
@@ -257,6 +258,7 @@ async def verify_email(db: AsyncSession, redis: Redis, email: str, code: str) ->
         raise AppError("Invalid or expired verification code", status_code=400)
 
     user.is_verified = True
+    await newsletter_service.subscribe_if_new(db, user.email)
     await db.commit()
     await db.refresh(user)
     await redis.delete(key)
@@ -377,8 +379,11 @@ async def reset_password(
             log.warning("password_reset.code_burned", user_id=uid)
         raise invalid
 
+    was_verified = user.is_verified
     user.password_hash = await hash_password(new_password)
     user.is_verified = True
+    if not was_verified:
+        await newsletter_service.subscribe_if_new(db, user.email)
     await db.commit()
     await db.refresh(user)
     await redis.delete(key, f"{RESET_ATTEMPTS_PREFIX}{uid}")
@@ -409,7 +414,7 @@ async def authenticate_user(db: AsyncSession, email: str, password: str) -> User
 async def is_newsletter_subscriber(db: AsyncSession, email: str) -> bool:
     row = await db.scalar(
         select(NewsletterSubscriber).where(
-            NewsletterSubscriber.email == email,
+            func.lower(NewsletterSubscriber.email) == email.strip().lower(),
             NewsletterSubscriber.is_active == True,  # noqa: E712
         )
     )
@@ -508,12 +513,15 @@ async def find_or_create_oauth_user(
     user = await db.scalar(select(User).where(User.email == email))
     if user:
         _reject_if_suspended(user)
+        was_verified = user.is_verified
         user.oauth_provider = provider
         user.oauth_provider_id = provider_id
         # The provider confirmed this email, so linking it verifies the account.
         user.is_verified = True
         if avatar_url:
             user.avatar_url = avatar_url
+        if not was_verified:
+            await newsletter_service.subscribe_if_new(db, user.email)
         await db.commit()
         await db.refresh(user)
         return user
@@ -532,6 +540,8 @@ async def find_or_create_oauth_user(
     )
     db.add(user)
     try:
+        await db.flush()
+        await newsletter_service.subscribe_if_new(db, user.email)
         await db.commit()
         await db.refresh(user)
     except IntegrityError:
