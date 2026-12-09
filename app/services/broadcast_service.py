@@ -10,16 +10,25 @@ mail (verification, receipts, deletion notices) does not come through here and i
 unaffected.
 """
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import UploadFile
-from sqlalchemy import select
+from pydantic import ValidationError
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.exceptions import AppError
+from app.exceptions import AppError, ConflictError, NotFoundError
+from app.models.email_broadcast import EmailBroadcast, EmailBroadcastStatus
 from app.models.newsletter import NewsletterSubscriber
 from app.models.user import User
-from app.schemas.broadcast import BroadcastAudience
+from app.schemas.broadcast import (
+    BroadcastAudience,
+    BroadcastDraftCreate,
+    BroadcastDraftUpdate,
+    BroadcastRequest,
+    BroadcastStatus,
+)
 from app.services import s3_service
 
 MAX_BROADCAST_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
@@ -106,3 +115,168 @@ async def resolve_recipients(db: AsyncSession, audience: BroadcastAudience) -> l
 
 async def count_recipients(db: AsyncSession, audience: BroadcastAudience) -> int:
     return len(await resolve_recipients(db, audience))
+
+
+async def create_draft(
+    db: AsyncSession, data: BroadcastDraftCreate, admin_id: uuid.UUID
+) -> EmailBroadcast:
+    row = EmailBroadcast(
+        status=EmailBroadcastStatus.draft,
+        subject=data.subject,
+        heading=data.heading,
+        body=data.body,
+        image_url=data.image_url,
+        cta_label=data.cta_label,
+        cta_url=data.cta_url,
+        audience=data.audience.value,
+        created_by=admin_id,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
+async def list_broadcasts(
+    db: AsyncSession,
+    status: BroadcastStatus | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[EmailBroadcast], int]:
+    query = select(EmailBroadcast)
+    count_query = select(func.count()).select_from(EmailBroadcast)
+    if status is not None:
+        query = query.where(EmailBroadcast.status == status.value)
+        count_query = count_query.where(EmailBroadcast.status == status.value)
+
+    total = int(await db.scalar(count_query) or 0)
+    rows = (
+        await db.scalars(
+            query.order_by(EmailBroadcast.updated_at.desc(), EmailBroadcast.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    return list(rows), total
+
+
+async def get_broadcast(
+    db: AsyncSession, broadcast_id: uuid.UUID, *, for_update: bool = False
+) -> EmailBroadcast:
+    stmt = select(EmailBroadcast).where(EmailBroadcast.id == broadcast_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    row = await db.scalar(stmt)
+    if row is None:
+        raise NotFoundError("Broadcast not found")
+    return row
+
+
+async def update_draft(
+    db: AsyncSession, broadcast_id: uuid.UUID, data: BroadcastDraftUpdate
+) -> EmailBroadcast:
+    row = await get_broadcast(db, broadcast_id)
+    if row.status != EmailBroadcastStatus.draft:
+        raise ConflictError("Sent broadcasts cannot be edited")
+
+    fields = data.model_fields_set
+    if "subject" in fields:
+        row.subject = data.subject or ""
+    if "body" in fields:
+        row.body = data.body or ""
+    if "heading" in fields:
+        row.heading = data.heading
+    if "image_url" in fields:
+        row.image_url = data.image_url
+    if "cta_label" in fields:
+        row.cta_label = data.cta_label
+    if "cta_url" in fields:
+        row.cta_url = data.cta_url
+    if "audience" in fields and data.audience is not None:
+        row.audience = data.audience.value
+
+    row.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
+async def delete_draft(db: AsyncSession, broadcast_id: uuid.UUID) -> None:
+    row = await get_broadcast(db, broadcast_id)
+    if row.status != EmailBroadcastStatus.draft:
+        raise ConflictError("Sent broadcasts cannot be deleted")
+    await db.delete(row)
+    await db.commit()
+
+
+def validate_for_send(row: EmailBroadcast) -> BroadcastRequest:
+    """Validate a saved draft against the full send rules before previewing or sending."""
+    try:
+        return BroadcastRequest(
+            subject=row.subject,
+            heading=row.heading,
+            body=row.body,
+            image_url=row.image_url,
+            cta_label=row.cta_label,
+            cta_url=row.cta_url,
+            audience=BroadcastAudience(row.audience),
+        )
+    except (ValidationError, ValueError) as exc:
+        if isinstance(exc, ValidationError):
+            detail = "; ".join(
+                f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" if e.get("loc") else e["msg"]
+                for e in exc.errors()
+            )
+        else:
+            detail = str(exc)
+        raise AppError(f"Draft is not ready to send: {detail}", status_code=422)
+
+
+async def send_draft(
+    db: AsyncSession, broadcast_id: uuid.UUID
+) -> tuple[EmailBroadcast, BroadcastRequest, int]:
+    """Lock, validate, and mark a draft as sent. Caller queues the Celery task."""
+    row = await get_broadcast(db, broadcast_id, for_update=True)
+    if row.status != EmailBroadcastStatus.draft:
+        raise ConflictError("Broadcast has already been sent")
+
+    payload = validate_for_send(row)
+    total = await count_recipients(db, payload.audience)
+    if total == 0:
+        raise AppError("No recipients for this audience", status_code=422)
+
+    now = datetime.now(timezone.utc)
+    row.status = EmailBroadcastStatus.sent
+    row.sent_at = now
+    row.updated_at = now
+    row.recipients_count = total
+    await db.commit()
+    await db.refresh(row)
+    return row, payload, total
+
+
+async def record_sent_broadcast(
+    db: AsyncSession,
+    payload: BroadcastRequest,
+    recipients_count: int,
+    admin_id: uuid.UUID,
+) -> EmailBroadcast:
+    """Persist a broadcast sent directly (without saving a draft first) so it appears in history."""
+    now = datetime.now(timezone.utc)
+    row = EmailBroadcast(
+        status=EmailBroadcastStatus.sent,
+        subject=payload.subject,
+        heading=payload.heading,
+        body=payload.body,
+        image_url=payload.image_url,
+        cta_label=payload.cta_label,
+        cta_url=payload.cta_url,
+        audience=payload.audience.value,
+        recipients_count=recipients_count,
+        created_by=admin_id,
+        sent_at=now,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return row

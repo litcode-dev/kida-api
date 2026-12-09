@@ -408,3 +408,169 @@ async def test_broadcast_and_preview_accept_image_url_and_reject_bad_scheme(clie
     task.delay.assert_called_once_with(
         "New drop", "We shipped something.", "all", None, None, None, image_url=url,
     )
+
+
+# ── Drafts & sent history ────────────────────────────────────────────────────
+
+BROADCASTS = "/api/v1/admin/email/broadcasts"
+
+
+@pytest.mark.asyncio
+async def test_draft_crud_lifecycle(client, db_session):
+    admin = await _make_user(db_session, role=UserRole.admin)
+    headers = _headers(admin)
+
+    # Save an incomplete draft (subject only, no body yet).
+    created = await client.post(
+        BROADCASTS,
+        json={"subject": "WIP announcement", "image_url": "https://cdn.kida.test/a.png"},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    draft = created.json()["data"]
+    assert draft["status"] == "draft"
+    assert draft["subject"] == "WIP announcement"
+    assert draft["body"] == ""
+    assert draft["image_url"] == "https://cdn.kida.test/a.png"
+    draft_id = draft["id"]
+
+    # Fetch single draft.
+    fetched = await client.get(f"{BROADCASTS}/{draft_id}", headers=headers)
+    assert fetched.status_code == 200
+    assert fetched.json()["data"]["id"] == draft_id
+
+    # Partial update: set body & clear image_url with null, leaving subject intact.
+    updated = await client.patch(
+        f"{BROADCASTS}/{draft_id}",
+        json={"body": "Finished copy.", "image_url": None},
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    data = updated.json()["data"]
+    assert data["subject"] == "WIP announcement"
+    assert data["body"] == "Finished copy."
+    assert data["image_url"] is None
+
+    # List drafts.
+    listed = await client.get(f"{BROADCASTS}?status=draft", headers=headers)
+    assert listed.status_code == 200
+    assert listed.json()["data"]["total"] == 1
+    assert listed.json()["data"]["items"][0]["id"] == draft_id
+
+    # Delete draft.
+    deleted = await client.delete(f"{BROADCASTS}/{draft_id}", headers=headers)
+    assert deleted.status_code == 200
+    assert (await client.get(f"{BROADCASTS}/{draft_id}", headers=headers)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_incomplete_draft_cannot_be_previewed_or_sent(client, db_session):
+    admin = await _make_user(db_session, role=UserRole.admin)
+    headers = _headers(admin)
+
+    created = await client.post(
+        BROADCASTS,
+        json={"subject": "No body yet", "cta_label": "Only label"},
+        headers=headers,
+    )
+    draft_id = created.json()["data"]["id"]
+
+    preview = await client.post(
+        f"{BROADCASTS}/{draft_id}/preview",
+        json={"to": "check@test.com"},
+        headers=headers,
+    )
+    assert preview.status_code == 422
+
+    with patch("app.routers.admin.send_broadcast_email") as task:
+        sent = await client.post(f"{BROADCASTS}/{draft_id}/send", headers=headers)
+    assert sent.status_code == 422
+    task.delay.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_preview_and_send_draft_locks_it_as_sent(client, db_session):
+    admin = await _make_user(db_session, role=UserRole.admin)
+    await _make_user(db_session, email="reader@test.com")
+    headers = _headers(admin)
+    img = "https://cdn.kida.test/broadcasts/images/launch.png"
+
+    created = await client.post(
+        BROADCASTS,
+        json={
+            "subject": "Launch Day",
+            "heading": "WE ARE LIVE",
+            "body": "Come check out the new pack.",
+            "image_url": img,
+            "cta_label": "Explore",
+            "cta_url": "https://kida.example/packs",
+            "audience": "users",
+        },
+        headers=headers,
+    )
+    draft_id = created.json()["data"]["id"]
+
+    # Preview the saved draft.
+    previews = []
+
+    async def _capture(**kw):
+        previews.append(kw)
+
+    with patch("app.services.email_service.send_email", new=_capture):
+        preview = await client.post(
+            f"{BROADCASTS}/{draft_id}/preview",
+            json={"to": "admin@test.com"},
+            headers=headers,
+        )
+    assert preview.status_code == 200
+    assert preview.json()["data"]["would_reach"] == 2
+    assert previews[0]["subject"] == "[Preview] Launch Day"
+    assert f'<img src="{img}"' in previews[0]["html"]
+
+    # Send the saved draft.
+    with patch("app.routers.admin.send_broadcast_email") as task:
+        sent = await client.post(f"{BROADCASTS}/{draft_id}/send", headers=headers)
+    assert sent.status_code == 200
+    sent_data = sent.json()["data"]
+    assert sent_data["status"] == "sent"
+    assert sent_data["recipients_count"] == 2
+    assert sent_data["sent_at"] is not None
+    task.delay.assert_called_once_with(
+        "Launch Day",
+        "Come check out the new pack.",
+        "users",
+        "WE ARE LIVE",
+        "Explore",
+        "https://kida.example/packs",
+        image_url=img,
+    )
+
+    # Once sent, cannot re-send, edit, or delete.
+    assert (await client.post(f"{BROADCASTS}/{draft_id}/send", headers=headers)).status_code == 409
+    assert (
+        await client.patch(f"{BROADCASTS}/{draft_id}", json={"subject": "Edit"}, headers=headers)
+    ).status_code == 409
+    assert (await client.delete(f"{BROADCASTS}/{draft_id}", headers=headers)).status_code == 409
+
+    # Appears under sent history, not drafts.
+    assert (await client.get(f"{BROADCASTS}?status=draft", headers=headers)).json()["data"]["total"] == 0
+    sent_list = (await client.get(f"{BROADCASTS}?status=sent", headers=headers)).json()["data"]
+    assert sent_list["total"] == 1
+    assert sent_list["items"][0]["id"] == draft_id
+
+
+@pytest.mark.asyncio
+async def test_direct_broadcast_is_recorded_in_sent_history(client, db_session):
+    admin = await _make_user(db_session, role=UserRole.admin)
+    headers = _headers(admin)
+
+    with patch("app.routers.admin.send_broadcast_email"):
+        resp = await client.post(BROADCAST, json=_payload(), headers=headers)
+    assert resp.status_code == 200
+    broadcast_id = resp.json()["data"]["id"]
+
+    sent_list = (await client.get(f"{BROADCASTS}?status=sent", headers=headers)).json()["data"]
+    assert sent_list["total"] == 1
+    assert sent_list["items"][0]["id"] == broadcast_id
+    assert sent_list["items"][0]["status"] == "sent"
+    assert sent_list["items"][0]["recipients_count"] == 1

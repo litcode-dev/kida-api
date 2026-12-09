@@ -153,6 +153,32 @@ async def generate_presigned_url(
     return await asyncio.to_thread(_presign)
 
 
+async def generate_presigned_upload_url(
+    key: str,
+    content_type: str,
+    expiry_seconds: int = 600,
+    *,
+    use_r2: bool = False,
+    bucket: str | None = None,
+) -> str:
+    """Generate a pre-signed PUT URL for direct upload to S3 or R2."""
+    def _presign():
+        client = _get_r2_client() if use_r2 else _get_client()
+        target_bucket = bucket or (settings.r2_bucket_name if use_r2 else settings.s3_bucket_name)
+        return client.generate_presigned_url(
+            "put_object",
+            Params={
+                "Bucket": target_bucket,
+                "Key": key,
+                "ContentType": content_type,
+            },
+            ExpiresIn=expiry_seconds,
+            HttpMethod="PUT",
+        )
+
+    return await asyncio.to_thread(_presign)
+
+
 async def get_download_url(key: str, expiry_seconds: int = 900) -> str:
     """Return a download URL for a key.
 

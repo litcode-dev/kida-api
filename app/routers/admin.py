@@ -24,9 +24,15 @@ from app.schemas.drum_kit import DrumKitCreate, DrumKitFilter, DrumKitResponse, 
 from app.schemas.producer_analytics import AnalyticsPeriod, AnalyticsParams
 from app.schemas.broadcast import (
     BroadcastAudience,
+    BroadcastDraftCreate,
+    BroadcastDraftPreviewRequest,
+    BroadcastDraftUpdate,
     BroadcastPreviewRequest,
     BroadcastRequest,
+    BroadcastResponse,
+    BroadcastStatus,
 )
+from app.schemas.upload import PresignUploadRequest
 from app.schemas.subscription import (
     AdminSubscriptionActivateRequest,
     AdminSubscriptionDeactivateRequest,
@@ -45,7 +51,7 @@ from app.exceptions import NotFoundError, AppError, ForbiddenError, parse_model
 from redis.asyncio import Redis
 from app.services import (
     auth_service, broadcast_service, loop_service, drone_service, drum_kit_service, cache_service,
-    loop_request_notifications, notification_service,
+    loop_request_notifications, notification_service, upload_presign_service,
 )
 from app.services.admin_analytics_service import get_platform_analytics
 from app.tasks.notification_tasks import (
@@ -95,6 +101,44 @@ async def test_email(request: Request, body: EmailTestRequest, _: User = Depends
         text=registration_text("there"),
     )
     return success(message="Test email dispatched", data={"to": body.email})
+
+
+@router.post(
+    "/uploads/presign",
+    summary="Get a presigned upload URL for a specific purpose",
+    description=(
+        "Returns a short-lived (10 min) presigned `PUT` URL so the admin frontend can "
+        "upload files directly to object storage.\n\n"
+        "Supported `purpose` values:\n"
+        "- `broadcast_image` — email broadcast banner (JPEG/PNG/GIF/WebP, max 5 MB, returns `public_url`)\n"
+        "- `push_image` — push notification image (JPEG/PNG/GIF/WebP, max 5 MB, returns `public_url`)\n"
+        "- `app_cover_image` — app cover image (JPEG/PNG/WebP, max 5 MB, returns `public_url` / `storage_uri`)\n"
+        "- `thumbnail` — catalogue thumbnail (JPEG/PNG/WebP, max 5 MB)\n"
+        "- `app_installer` — private desktop/mobile installer in R2 (max 1 GB, returns `storage_uri` as `r2://...`)\n\n"
+        "Upload by sending an HTTP `PUT` to `upload_url` with the exact `headers` returned "
+        "(specifically `Content-Type`), then pass `public_url` (or `storage_uri`) into the target endpoint."
+    ),
+    responses={
+        403: {"description": "Admin role required"},
+        413: {"description": "File exceeds the size limit for this purpose"},
+        422: {"description": "Unsupported content_type or invalid purpose"},
+        503: {"description": "Required storage or CDN URL is not configured"},
+    },
+)
+@limiter.limit("30/minute")
+async def presign_upload(
+    request: Request,
+    body: PresignUploadRequest,
+    admin=Depends(require_admin),
+):
+    result = await upload_presign_service.create_presigned_upload(body)
+    log.info(
+        "admin.upload_presigned",
+        admin_id=str(admin.id),
+        purpose=body.purpose.value,
+        key=result.s3_key,
+    )
+    return success(result.model_dump(mode="json"), "Presigned upload URL generated")
 
 
 @router.get(
@@ -217,6 +261,8 @@ async def send_broadcast(
     if total == 0:
         raise AppError("No recipients for this audience", status_code=422)
 
+    record = await broadcast_service.record_sent_broadcast(db, body, total, admin.id)
+
     kwargs = {"image_url": body.image_url} if body.image_url else {}
     send_broadcast_email.delay(
         body.subject,
@@ -230,12 +276,223 @@ async def send_broadcast(
     log.info(
         "admin.broadcast_queued",
         admin_id=str(admin.id),
+        broadcast_id=str(record.id),
         audience=body.audience.value,
         recipients=total,
         subject=body.subject,
     )
     return success(
-        {"audience": body.audience.value, "recipients": total},
+        {"id": str(record.id), "audience": body.audience.value, "recipients": total},
+        f"Broadcast queued to {total} recipient(s)",
+    )
+
+
+def _dump_broadcast(row) -> dict:
+    return BroadcastResponse.model_validate(row).model_dump(mode="json")
+
+
+@router.get(
+    "/email/broadcasts",
+    summary="List saved broadcast drafts and sent broadcasts",
+    description=(
+        "Paginated list of email broadcasts, newest updated first. Filter by "
+        "`status=draft` for drafts or `status=sent` for sent history."
+    ),
+    responses={403: {"description": "Admin role required"}},
+)
+@limiter.limit("60/minute")
+async def list_broadcasts(
+    request: Request,
+    status: BroadcastStatus | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    rows, total = await broadcast_service.list_broadcasts(
+        db, status=status, page=page, page_size=page_size
+    )
+    return success({
+        "items": [_dump_broadcast(r) for r in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": -(-total // page_size),
+    })
+
+
+@router.post(
+    "/email/broadcasts",
+    summary="Save an email broadcast as a draft",
+    description=(
+        "Creates a draft email broadcast. Fields may be incomplete while editing; "
+        "full validation runs when previewing or sending the draft."
+    ),
+    status_code=201,
+    responses={
+        403: {"description": "Admin role required"},
+        422: {"description": "Invalid payload"},
+    },
+)
+@limiter.limit("30/minute")
+async def create_broadcast_draft(
+    request: Request,
+    body: BroadcastDraftCreate,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    row = await broadcast_service.create_draft(db, body, admin.id)
+    return success(_dump_broadcast(row), "Draft saved")
+
+
+@router.get(
+    "/email/broadcasts/{broadcast_id}",
+    summary="Get a broadcast draft or sent broadcast",
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "Broadcast not found"},
+    },
+)
+@limiter.limit("60/minute")
+async def get_broadcast(
+    request: Request,
+    broadcast_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    row = await broadcast_service.get_broadcast(db, broadcast_id)
+    return success(_dump_broadcast(row))
+
+
+@router.patch(
+    "/email/broadcasts/{broadcast_id}",
+    summary="Update a saved broadcast draft",
+    description=(
+        "Partial update for a draft. Omitted fields remain unchanged; send `null` "
+        "to clear optional fields like `image_url`, `heading`, `cta_label`, or `cta_url`."
+    ),
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "Broadcast not found"},
+        409: {"description": "Sent broadcasts cannot be edited"},
+        422: {"description": "Invalid payload"},
+    },
+)
+@limiter.limit("60/minute")
+async def update_broadcast_draft(
+    request: Request,
+    broadcast_id: uuid.UUID,
+    body: BroadcastDraftUpdate,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    row = await broadcast_service.update_draft(db, broadcast_id, body)
+    return success(_dump_broadcast(row), "Draft updated")
+
+
+@router.delete(
+    "/email/broadcasts/{broadcast_id}",
+    summary="Delete a saved broadcast draft",
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "Broadcast not found"},
+        409: {"description": "Sent broadcasts cannot be deleted"},
+    },
+)
+@limiter.limit("30/minute")
+async def delete_broadcast_draft(
+    request: Request,
+    broadcast_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    await broadcast_service.delete_draft(db, broadcast_id)
+    return success(message="Draft deleted")
+
+
+@router.post(
+    "/email/broadcasts/{broadcast_id}/preview",
+    summary="Preview a saved broadcast draft",
+    description="Validates the draft and sends a `[Preview]` copy to a single address.",
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "Broadcast not found"},
+        422: {"description": "Draft is incomplete or invalid"},
+    },
+)
+@limiter.limit("10/minute")
+async def preview_broadcast_draft(
+    request: Request,
+    broadcast_id: uuid.UUID,
+    body: BroadcastDraftPreviewRequest,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    from app.services.email_service import send_email, broadcast_html, broadcast_text
+
+    row = await broadcast_service.get_broadcast(db, broadcast_id)
+    payload = broadcast_service.validate_for_send(row)
+    await send_email(
+        to=body.to,
+        subject=f"[Preview] {payload.subject}",
+        html=broadcast_html(
+            payload.subject, payload.body, payload.heading, payload.cta_label, payload.cta_url,
+            image_url=payload.image_url,
+        ),
+        text=broadcast_text(
+            payload.subject, payload.body, payload.heading, payload.cta_label, payload.cta_url,
+            image_url=payload.image_url,
+        ),
+    )
+    total = await broadcast_service.count_recipients(db, payload.audience)
+    return success(
+        {"id": str(row.id), "to": body.to, "audience": payload.audience.value, "would_reach": total},
+        "Preview sent",
+    )
+
+
+@router.post(
+    "/email/broadcasts/{broadcast_id}/send",
+    summary="Send a saved broadcast draft",
+    description=(
+        "Validates the draft, marks it as `sent`, and queues delivery to the "
+        "resolved audience. Once sent, the broadcast cannot be edited or re-sent."
+    ),
+    responses={
+        403: {"description": "Admin role required"},
+        404: {"description": "Broadcast not found"},
+        409: {"description": "Broadcast has already been sent"},
+        422: {"description": "Draft is incomplete or has no recipients"},
+    },
+)
+@limiter.limit("3/minute")
+async def send_broadcast_draft(
+    request: Request,
+    broadcast_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    row, payload, total = await broadcast_service.send_draft(db, broadcast_id)
+    kwargs = {"image_url": payload.image_url} if payload.image_url else {}
+    send_broadcast_email.delay(
+        payload.subject,
+        payload.body,
+        payload.audience.value,
+        payload.heading,
+        payload.cta_label,
+        payload.cta_url,
+        **kwargs,
+    )
+    log.info(
+        "admin.broadcast_draft_sent",
+        admin_id=str(admin.id),
+        broadcast_id=str(row.id),
+        audience=payload.audience.value,
+        recipients=total,
+        subject=payload.subject,
+    )
+    return success(
+        {**_dump_broadcast(row), "recipients": total},
         f"Broadcast queued to {total} recipient(s)",
     )
 
