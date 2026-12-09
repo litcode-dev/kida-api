@@ -119,6 +119,8 @@ async def update_app(db: AsyncSession, app_id: uuid.UUID, data: DesktopAppUpdate
 
     if "images" in changes and changes["images"] is None:
         changes["images"] = []
+    if "features" in changes and changes["features"] is None:
+        changes["features"] = []
 
     # Validate the merged result, so e.g. flipping is_paid on an app that
     # never had a price is refused rather than saved half-configured.
@@ -126,6 +128,7 @@ async def update_app(db: AsyncSession, app_id: uuid.UUID, data: DesktopAppUpdate
         "name": app.name, "description": app.description,
         "cover_image_url": app.cover_image_url,
         "images": list(app.images or []),
+        "features": list(app.features or []),
         "platforms": platforms, "is_paid": app.is_paid,
         "price": app.price, "currency": app.currency, "is_active": app.is_active,
         **changes,

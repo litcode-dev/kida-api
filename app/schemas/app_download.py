@@ -95,6 +95,40 @@ _IMAGES_DESCRIPTION = (
     "presigned URL), or a plain `https://` URL."
 )
 
+_FEATURES_DESCRIPTION = (
+    "Ordered list of dynamic app features (up to 20) shown on the app detail page. "
+    "Each item is `{title, description?, icon?}` — plain strings are also accepted "
+    "and stored as `{title, description: null, icon: null}`."
+)
+
+
+class AppFeature(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    icon: str | None = Field(default=None, max_length=60)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_plain_string(cls, value):
+        if isinstance(value, str):
+            return {"title": value}
+        return value
+
+    @field_validator("title")
+    @classmethod
+    def _strip_title(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("feature title must not be blank")
+        return value
+
+    @field_validator("description", "icon", mode="before")
+    @classmethod
+    def _strip_optional(cls, value):
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
 
 _COVER_IMAGE_DESCRIPTION = (
     "Optional cover image: `r2://<bucket>/<key>` or `s3://<bucket>/<key>` for a "
@@ -127,6 +161,9 @@ class DesktopAppCreate(BaseModel):
     )
     images: list[str] = Field(
         default_factory=list, max_length=12, description=_IMAGES_DESCRIPTION
+    )
+    features: list[AppFeature] = Field(
+        default_factory=list, max_length=20, description=_FEATURES_DESCRIPTION
     )
     platforms: dict[AppOS, str] = Field(description=_PLATFORMS_DESCRIPTION)
     is_paid: bool = False
@@ -172,6 +209,9 @@ class DesktopAppUpdate(BaseModel):
     images: list[str] | None = Field(
         default=None, max_length=12, description=_IMAGES_DESCRIPTION
     )
+    features: list[AppFeature] | None = Field(
+        default=None, max_length=20, description=_FEATURES_DESCRIPTION
+    )
     platforms: dict[AppOS, str | None] | None = None
     is_paid: bool | None = None
     price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
@@ -203,6 +243,8 @@ class DesktopAppPublic(BaseModel):
     cover_image_url: str | None = None
     #: Viewable URLs for the app's gallery/screenshot images, in display order.
     images: list[str] = Field(default_factory=list)
+    #: Dynamic features highlighted on the app detail page, in display order.
+    features: list[AppFeature] = Field(default_factory=list)
     available_os: list[str]
     #: The platforms that need payment: the desktop ones, when the app is paid.
     paid_os: list[str]
@@ -224,6 +266,7 @@ class DesktopAppPublic(BaseModel):
             links=links or {},
             cover_image_url=cover_image_url,
             images=images or [],
+            features=[AppFeature.model_validate(f) for f in (app.features or [])],
             id=app.id, name=app.name, description=app.description,
             available_os=sorted(app.platforms or {}),
             paid_os=sorted(
@@ -256,6 +299,7 @@ class DesktopAppAdmin(BaseModel):
     description: str | None = None
     cover_image_url: str | None = None
     images: list[str] = Field(default_factory=list)
+    features: list[AppFeature] = Field(default_factory=list)
     platforms: dict[str, str]
     is_paid: bool
     price: Decimal | None = None

@@ -451,3 +451,95 @@ async def test_app_images_validation_rejects_bad_urls_and_excess_count(client, d
     )
     assert too_many.status_code == 422
 
+
+@pytest.mark.asyncio
+async def test_app_dynamic_features_crud_and_public_exposure(client, db_session):
+    admin = await _create_user(db_session)
+    headers = _auth(admin)
+
+    # Mix structured feature objects and plain string shorthand
+    created = await client.post(
+        "/api/v1/admin/apps",
+        json={
+            "name": "FeaturePad",
+            "platforms": {"macos": "r2://installers/featurepad.dmg"},
+            "features": [
+                {
+                    "title": "Offline Playback",
+                    "description": "Runs reliably on stage without internet.",
+                    "icon": "wifi-off",
+                },
+                "MIDI Controller Support",
+            ],
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    app_data = created.json()["data"]
+    app_id = app_data["id"]
+    expected = [
+        {
+            "title": "Offline Playback",
+            "description": "Runs reliably on stage without internet.",
+            "icon": "wifi-off",
+        },
+        {
+            "title": "MIDI Controller Support",
+            "description": None,
+            "icon": None,
+        },
+    ]
+    assert app_data["features"] == expected
+
+    # Public detail and list both expose features in order
+    detail = await client.get(f"/api/v1/app/apps/{app_id}")
+    assert detail.status_code == 200
+    assert detail.json()["data"]["features"] == expected
+
+    listed = await client.get("/api/v1/app/apps")
+    assert listed.json()["data"][0]["features"] == expected
+
+    # Partial PATCH without features preserves them; PATCH with new list updates; null clears
+    keep = await client.patch(
+        f"/api/v1/admin/apps/{app_id}",
+        json={"description": "Still has features"},
+        headers=headers,
+    )
+    assert keep.status_code == 200
+    assert keep.json()["data"]["features"] == expected
+
+    updated = await client.patch(
+        f"/api/v1/admin/apps/{app_id}",
+        json={"features": [{"title": "Zero Latency", "icon": "zap"}]},
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["data"]["features"] == [
+        {"title": "Zero Latency", "description": None, "icon": "zap"}
+    ]
+
+    cleared = await client.patch(
+        f"/api/v1/admin/apps/{app_id}",
+        json={"features": None},
+        headers=headers,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["data"]["features"] == []
+
+    # Validation: blank title and >20 items rejected
+    assert (
+        await client.patch(
+            f"/api/v1/admin/apps/{app_id}",
+            json={"features": [{"title": "   "}]},
+            headers=headers,
+        )
+    ).status_code == 422
+    assert (
+        await client.patch(
+            f"/api/v1/admin/apps/{app_id}",
+            json={"features": [f"Feat {i}" for i in range(21)]},
+            headers=headers,
+        )
+    ).status_code == 422
+
+
