@@ -27,3 +27,4 @@ from app.models.loop_request import LoopRequest  # noqa: F401
 from app.models.notification import Notification  # noqa: F401
 from app.models.email_broadcast import EmailBroadcast, EmailBroadcastStatus  # noqa: F401
 from app.models.mcp_access_key import McpAccessKey  # noqa: F401
+from app.models.push_broadcast import PushBroadcast, PushBroadcastStatus, PushTargetType  # noqa: F401

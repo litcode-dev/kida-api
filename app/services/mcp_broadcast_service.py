@@ -33,8 +33,19 @@ from app.schemas.broadcast import (
     BroadcastStatus,
     BroadcastTemplateConfig,
 )
+from app.schemas.push_broadcast import (
+    PushBroadcastResponse,
+    PushBroadcastStatusEnum,
+    PushDraftCreate,
+    PushDraftUpdate,
+)
 from app.schemas.upload import PresignUploadRequest, UploadPurpose
-from app.services import broadcast_service, email_service, upload_presign_service
+from app.services import (
+    broadcast_service,
+    email_service,
+    push_broadcast_service,
+    upload_presign_service,
+)
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "kida-email-broadcast-mcp", "version": "1.0.0"}
@@ -191,6 +202,27 @@ class _PresignImageArgs(BaseModel):
     file_size: int | None = Field(default=None, ge=1, description="Optional size in bytes (max 5 MB).")
 
 
+class _UpdatePushDraftArgs(PushDraftUpdate):
+    draft_id: uuid.UUID = Field(description="UUID of the push notification draft to update.")
+
+
+class _ListPushBroadcastsArgs(BaseModel):
+    status: PushBroadcastStatusEnum | None = Field(
+        default=PushBroadcastStatusEnum.draft,
+        description="Filter by 'draft' or 'sent'. Omit or pass null for both.",
+    )
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=50)
+
+
+class _PushBroadcastIdArgs(BaseModel):
+    broadcast_id: uuid.UUID = Field(description="UUID of the push broadcast.")
+
+
+class _DeletePushDraftArgs(BaseModel):
+    draft_id: uuid.UUID = Field(description="UUID of the push draft to delete.")
+
+
 def _tool_spec(name: str, description: str, model: type[BaseModel]) -> dict:
     return {
         "name": name,
@@ -250,6 +282,31 @@ TOOLS: list[dict] = [
         "Generate a 10-minute presigned PUT URL to upload a broadcast banner/inline image (JPEG, PNG, GIF, WebP; max 5 MB) and obtain its permanent public_url.",
         _PresignImageArgs,
     ),
+    _tool_spec(
+        "create_push_draft",
+        "Save a new push notification as a draft in Kida Admin (target_type: broadcast, segment, user, or users) so an admin can review and send it.",
+        PushDraftCreate,
+    ),
+    _tool_spec(
+        "update_push_draft",
+        "Update an existing saved push notification draft (partial update). Cannot edit already-sent push notifications.",
+        _UpdatePushDraftArgs,
+    ),
+    _tool_spec(
+        "list_push_drafts",
+        "List saved push notification drafts (or sent push history), newest updated first.",
+        _ListPushBroadcastsArgs,
+    ),
+    _tool_spec(
+        "get_push_broadcast",
+        "Fetch full details of a single push notification draft or sent record.",
+        _PushBroadcastIdArgs,
+    ),
+    _tool_spec(
+        "delete_push_draft",
+        "Delete an unwanted push notification draft. Already-sent push notifications cannot be deleted.",
+        _DeletePushDraftArgs,
+    ),
 ]
 
 RESOURCES: list[dict] = [
@@ -296,6 +353,10 @@ PROMPTS: list[dict] = [
 
 def _dump_broadcast(row) -> dict:
     return BroadcastResponse.model_validate(row).model_dump(mode="json")
+
+
+def _dump_push_broadcast(row) -> dict:
+    return PushBroadcastResponse.model_validate(row).model_dump(mode="json")
 
 
 def _render_from_payload(payload: BroadcastDraftCreate | BroadcastPreviewRequest) -> dict:
@@ -430,6 +491,46 @@ async def _execute_tool(
             "audience": preview.audience.value,
             "would_reach": total,
         }
+
+    if name == "create_push_draft":
+        payload = PushDraftCreate.model_validate(arguments)
+        row = await push_broadcast_service.create_draft(db, payload, admin_id)
+        return {"draft": _dump_push_broadcast(row), "message": "Push draft saved to Kida Admin"}
+
+    if name == "update_push_draft":
+        raw = dict(arguments)
+        draft_id_raw = raw.pop("draft_id", None)
+        if not draft_id_raw:
+            raise AppError("draft_id is required", status_code=422)
+        try:
+            draft_id = uuid.UUID(str(draft_id_raw))
+        except ValueError:
+            raise AppError("draft_id must be a valid UUID", status_code=422)
+        update = PushDraftUpdate.model_validate(raw)
+        row = await push_broadcast_service.update_draft(db, draft_id, update)
+        return {"draft": _dump_push_broadcast(row), "message": "Push draft updated"}
+
+    if name == "list_push_drafts":
+        args = _ListPushBroadcastsArgs.model_validate(arguments)
+        rows, total = await push_broadcast_service.list_broadcasts(
+            db, status=args.status, page=args.page, page_size=args.page_size
+        )
+        return {
+            "items": [_dump_push_broadcast(r) for r in rows],
+            "total": total,
+            "page": args.page,
+            "page_size": args.page_size,
+        }
+
+    if name == "get_push_broadcast":
+        args = _PushBroadcastIdArgs.model_validate(arguments)
+        row = await push_broadcast_service.get_broadcast(db, args.broadcast_id)
+        return {"broadcast": _dump_push_broadcast(row)}
+
+    if name == "delete_push_draft":
+        args = _DeletePushDraftArgs.model_validate(arguments)
+        await push_broadcast_service.delete_draft(db, args.draft_id)
+        return {"deleted": True, "draft_id": str(args.draft_id)}
 
     raise KeyError(name)
 
