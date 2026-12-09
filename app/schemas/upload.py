@@ -9,6 +9,7 @@ class UploadPurpose(str, enum.Enum):
     broadcast_image = "broadcast_image"
     push_image = "push_image"
     app_cover_image = "app_cover_image"
+    app_image = "app_image"
     app_installer = "app_installer"
     thumbnail = "thumbnail"
 

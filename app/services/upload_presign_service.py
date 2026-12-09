@@ -67,6 +67,11 @@ PURPOSE_POLICIES: dict[UploadPurpose, UploadPolicy] = {
         allowed_content_types=_IMAGE_MIME_TYPES,
         max_bytes=5 * _MB,
     ),
+    UploadPurpose.app_image: UploadPolicy(
+        prefix="apps/images",
+        allowed_content_types=_IMAGE_MIME_TYPES,
+        max_bytes=5 * _MB,
+    ),
     UploadPurpose.thumbnail: UploadPolicy(
         prefix="thumbnails/uploads",
         allowed_content_types=_IMAGE_MIME_TYPES,

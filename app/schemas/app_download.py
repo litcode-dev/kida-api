@@ -76,6 +76,26 @@ def _clean_cover_image_url(value: str | None) -> str | None:
     return _validate_file_url(value)
 
 
+def _validate_images(value: list[str] | None) -> list[str]:
+    if not value:
+        return []
+    cleaned: list[str] = []
+    for raw in value:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("image URLs must not be blank")
+        if len(raw.strip()) > 1024:
+            raise ValueError("each image URL must be at most 1024 characters")
+        cleaned.append(_validate_file_url(raw))
+    return cleaned
+
+
+_IMAGES_DESCRIPTION = (
+    "Ordered gallery/screenshot images (up to 12) for the app detail page. "
+    "Each item accepts `r2://<bucket>/<key>`, `s3://<bucket>/<key>` (served via "
+    "presigned URL), or a plain `https://` URL."
+)
+
+
 _COVER_IMAGE_DESCRIPTION = (
     "Optional cover image: `r2://<bucket>/<key>` or `s3://<bucket>/<key>` for a "
     "private object (shown through a presigned URL), or a plain `https://` URL. "
@@ -105,6 +125,9 @@ class DesktopAppCreate(BaseModel):
     cover_image_url: str | None = Field(
         default=None, max_length=1024, description=_COVER_IMAGE_DESCRIPTION
     )
+    images: list[str] = Field(
+        default_factory=list, max_length=12, description=_IMAGES_DESCRIPTION
+    )
     platforms: dict[AppOS, str] = Field(description=_PLATFORMS_DESCRIPTION)
     is_paid: bool = False
     price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
@@ -114,6 +137,7 @@ class DesktopAppCreate(BaseModel):
     _platforms = field_validator("platforms")(_validate_platforms)
     _description = field_validator("description")(_clean_description)
     _cover_image_url = field_validator("cover_image_url")(_clean_cover_image_url)
+    _images = field_validator("images")(_validate_images)
 
     @field_validator("name")
     @classmethod
@@ -145,6 +169,9 @@ class DesktopAppUpdate(BaseModel):
     cover_image_url: str | None = Field(
         default=None, max_length=1024, description=_COVER_IMAGE_DESCRIPTION
     )
+    images: list[str] | None = Field(
+        default=None, max_length=12, description=_IMAGES_DESCRIPTION
+    )
     platforms: dict[AppOS, str | None] | None = None
     is_paid: bool | None = None
     price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
@@ -174,6 +201,8 @@ class DesktopAppPublic(BaseModel):
     description: str | None = None
     #: A viewable URL for the cover image, or ``None`` when the app has none.
     cover_image_url: str | None = None
+    #: Viewable URLs for the app's gallery/screenshot images, in display order.
+    images: list[str] = Field(default_factory=list)
     available_os: list[str]
     #: The platforms that need payment: the desktop ones, when the app is paid.
     paid_os: list[str]
@@ -185,11 +214,16 @@ class DesktopAppPublic(BaseModel):
 
     @classmethod
     def from_app(
-        cls, app, links: dict[str, str] | None = None, cover_image_url: str | None = None,
+        cls,
+        app,
+        links: dict[str, str] | None = None,
+        cover_image_url: str | None = None,
+        images: list[str] | None = None,
     ) -> "DesktopAppPublic":
         return cls(
             links=links or {},
             cover_image_url=cover_image_url,
+            images=images or [],
             id=app.id, name=app.name, description=app.description,
             available_os=sorted(app.platforms or {}),
             paid_os=sorted(
@@ -221,6 +255,7 @@ class DesktopAppAdmin(BaseModel):
     name: str
     description: str | None = None
     cover_image_url: str | None = None
+    images: list[str] = Field(default_factory=list)
     platforms: dict[str, str]
     is_paid: bool
     price: Decimal | None = None

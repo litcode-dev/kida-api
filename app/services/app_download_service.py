@@ -117,11 +117,15 @@ async def update_app(db: AsyncSession, app_id: uuid.UUID, data: DesktopAppUpdate
         else:
             platforms[os] = url
 
+    if "images" in changes and changes["images"] is None:
+        changes["images"] = []
+
     # Validate the merged result, so e.g. flipping is_paid on an app that
     # never had a price is refused rather than saved half-configured.
     merged = {
         "name": app.name, "description": app.description,
         "cover_image_url": app.cover_image_url,
+        "images": list(app.images or []),
         "platforms": platforms, "is_paid": app.is_paid,
         "price": app.price, "currency": app.currency, "is_active": app.is_active,
         **changes,
@@ -454,11 +458,47 @@ async def public_mobile_links(app: DesktopApp) -> dict[str, str]:
     return links
 
 
+async def get_public_app(db: AsyncSession, app_ref: str) -> DesktopApp:
+    """Fetch one active published app by UUID or case-insensitive name."""
+    ref = app_ref.strip()
+    app: DesktopApp | None = None
+    try:
+        app_uuid = uuid.UUID(ref)
+    except ValueError:
+        app_uuid = None
+
+    if app_uuid is not None:
+        app = await db.scalar(
+            select(DesktopApp).where(
+                DesktopApp.id == app_uuid,
+                DesktopApp.is_active.is_(True),
+            )
+        )
+    if app is None and ref:
+        app = await db.scalar(
+            select(DesktopApp).where(
+                func.lower(DesktopApp.name) == ref.lower(),
+                DesktopApp.is_active.is_(True),
+            )
+        )
+    if app is None:
+        raise NotFoundError("App not found")
+    return app
+
+
 async def public_cover_image_url(app: DesktopApp) -> str | None:
     """A viewable URL for an app's cover image, or None when it has none."""
     if not app.cover_image_url:
         return None
     return await resolve_file_url(app.cover_image_url, expiry_seconds=PUBLIC_LINK_TTL_SECONDS)
+
+
+async def public_image_urls(app: DesktopApp) -> list[str]:
+    """Viewable URLs for an app's gallery/screenshot images, in display order."""
+    resolved: list[str] = []
+    for url in app.images or []:
+        resolved.append(await resolve_file_url(url, expiry_seconds=PUBLIC_LINK_TTL_SECONDS))
+    return resolved
 
 
 async def redeem(db: AsyncSession, token: str, os: str | None = None) -> str:

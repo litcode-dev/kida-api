@@ -12,25 +12,46 @@ from app.tasks.notification_tasks import send_app_download_email
 router = APIRouter(prefix="/app", tags=["app"])
 
 
+async def _serialize_public_app(app) -> dict:
+    links = await app_download_service.public_mobile_links(app)
+    cover = await app_download_service.public_cover_image_url(app)
+    images = await app_download_service.public_image_urls(app)
+    return DesktopAppPublic.from_app(app, links, cover, images).model_dump(mode="json")
+
+
 @router.get(
     "/apps",
     summary="List apps available for download",
     description=(
-        "Public endpoint. Active apps with their platforms and price. Android and "
-        "iOS are free, so their download links are included under `links` when "
-        "available (private R2/S3 files as a link valid for 1 hour). `cover_image_url` "
-        "is the app's cover image, served the same way, or `null` when it has none. Desktop "
-        "installers are only reachable through `POST /app/download-request`."
+        "Public endpoint. Active apps with their platforms, gallery images, and price. "
+        "Android and iOS are free, so their download links are included under `links` when "
+        "available (private R2/S3 files as a link valid for 1 hour). `cover_image_url` and "
+        "`images` are served the same way. Desktop installers are only reachable through "
+        "`POST /app/download-request`."
     ),
 )
 async def list_apps(db: AsyncSession = Depends(get_db)):
     apps = await app_download_service.list_apps(db, active_only=True)
-    items = []
-    for app in apps:
-        links = await app_download_service.public_mobile_links(app)
-        cover = await app_download_service.public_cover_image_url(app)
-        items.append(DesktopAppPublic.from_app(app, links, cover).model_dump(mode="json"))
+    items = [await _serialize_public_app(app) for app in apps]
     return success(items)
+
+
+@router.get(
+    "/apps/{app_ref}",
+    summary="Get public details for a single app",
+    description=(
+        "Public endpoint for the app detail page. Look up an active app by its UUID "
+        "or name (case-insensitive). Returns full description, cover image, ordered "
+        "`images` gallery, available platforms, pricing, and free mobile download links."
+    ),
+    responses={
+        200: {"description": "Public details for the app"},
+        404: {"description": "App not found or inactive"},
+    },
+)
+async def get_public_app(app_ref: str, db: AsyncSession = Depends(get_db)):
+    app = await app_download_service.get_public_app(db, app_ref)
+    return success(await _serialize_public_app(app))
 
 
 @router.post(

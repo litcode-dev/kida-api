@@ -30,6 +30,10 @@ class DesktopApp(Base):
     #: Optional cover image, in the same forms as an installer location
     #: (``r2://``, ``s3://`` or ``https://``); ``None`` when the app has none.
     cover_image_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    #: Ordered gallery/screenshot images for the app detail page (same URL forms).
+    images: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
     platforms: Mapped[dict[str, str]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )

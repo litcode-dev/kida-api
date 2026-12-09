@@ -328,3 +328,126 @@ async def test_non_admin_cannot_reorder(client, db_session):
         "/api/v1/admin/apps/order", json={"app_ids": [str(uuid.uuid4())]}, headers=_auth(user)
     )
     assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_app_multiple_images_and_public_detail_endpoint(client, db_session, monkeypatch):
+    admin = await _create_user(db_session)
+    headers = _auth(admin)
+
+    gallery = [
+        "https://cdn.kida.test/apps/images/shot1.png",
+        "r2://installers/screenshots/shot2.png",
+        "s3://kida-content/apps/images/shot3.webp",
+    ]
+    created = await client.post(
+        "/api/v1/admin/apps",
+        json={
+            "name": "Toniq Studio",
+            "description": "Live pad player for Mac and Windows.",
+            "cover_image_url": "https://cdn.kida.test/apps/covers/toniq.png",
+            "images": gallery,
+            "platforms": {"macos": "r2://installers/toniq.dmg", "android": "https://play.google.com/toniq"},
+            "is_paid": True,
+            "price": "15000.00",
+            "currency": "NGN",
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    app_data = created.json()["data"]
+    app_id = app_data["id"]
+    assert app_data["images"] == gallery
+
+    # Mock presigned URLs for r2:// and s3:// resolution on public endpoints.
+    async def _fake_r2(key, expiry_seconds=900, bucket=None):
+        return f"https://signed-r2.test/{bucket}/{key}"
+
+    async def _fake_s3(key, expiry_seconds=900, bucket=None):
+        return f"https://signed-s3.test/{bucket}/{key}"
+
+    monkeypatch.setattr("app.services.s3_service.generate_r2_presigned_url", _fake_r2)
+    monkeypatch.setattr("app.services.s3_service.generate_presigned_url", _fake_s3)
+
+    expected_resolved = [
+        "https://cdn.kida.test/apps/images/shot1.png",
+        "https://signed-r2.test/installers/screenshots/shot2.png",
+        "https://signed-s3.test/kida-content/apps/images/shot3.webp",
+    ]
+
+    # Public detail by UUID
+    by_id = await client.get(f"/api/v1/app/apps/{app_id}")
+    assert by_id.status_code == 200
+    detail = by_id.json()["data"]
+    assert detail["id"] == app_id
+    assert detail["name"] == "Toniq Studio"
+    assert detail["description"] == "Live pad player for Mac and Windows."
+    assert detail["cover_image_url"] == "https://cdn.kida.test/apps/covers/toniq.png"
+    assert detail["images"] == expected_resolved
+    assert detail["links"] == {"android": "https://play.google.com/toniq"}
+    assert "platforms" not in detail  # private desktop installer URLs stay hidden
+
+    # Public detail by case-insensitive name
+    by_name = await client.get("/api/v1/app/apps/toniq studio")
+    assert by_name.status_code == 200
+    assert by_name.json()["data"]["id"] == app_id
+
+    # Public list also carries resolved images
+    listed = await client.get("/api/v1/app/apps")
+    assert listed.status_code == 200
+    assert listed.json()["data"][0]["images"] == expected_resolved
+
+    # Partial PATCH without images preserves existing images; PATCH with new order updates them
+    keep = await client.patch(
+        f"/api/v1/admin/apps/{app_id}",
+        json={"description": "Updated description"},
+        headers=headers,
+    )
+    assert keep.status_code == 200
+    assert keep.json()["data"]["images"] == gallery
+
+    reordered = await client.patch(
+        f"/api/v1/admin/apps/{app_id}",
+        json={"images": [gallery[2], gallery[0]]},
+        headers=headers,
+    )
+    assert reordered.status_code == 200
+    assert reordered.json()["data"]["images"] == [gallery[2], gallery[0]]
+
+    # Deactivating hides app from public detail (404)
+    await client.patch(
+        f"/api/v1/admin/apps/{app_id}",
+        json={"is_active": False},
+        headers=headers,
+    )
+    assert (await client.get(f"/api/v1/app/apps/{app_id}")).status_code == 404
+    assert (await client.get("/api/v1/app/apps/Toniq Studio")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_app_images_validation_rejects_bad_urls_and_excess_count(client, db_session):
+    admin = await _create_user(db_session)
+    headers = _auth(admin)
+
+    bad_scheme = await client.post(
+        "/api/v1/admin/apps",
+        json={
+            "name": "BadImgApp",
+            "platforms": {"windows": "r2://installers/a.exe"},
+            "images": ["javascript:alert(1)"],
+        },
+        headers=headers,
+    )
+    assert bad_scheme.status_code == 422
+
+    too_many = await client.post(
+        "/api/v1/admin/apps",
+        json={
+            "name": "TooManyImgs",
+            "platforms": {"windows": "r2://installers/a.exe"},
+            "images": [f"https://cdn.kida.test/{i}.png" for i in range(13)],
+        },
+        headers=headers,
+    )
+    assert too_many.status_code == 422
+
