@@ -1,7 +1,7 @@
 # app/services/admin_analytics_service.py
 import uuid
 from decimal import Decimal
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 import structlog as _structlog
 from sqlalchemy import select, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,7 @@ from app.models.download import Download
 from app.models.user import User
 from app.schemas.producer_analytics import AnalyticsParams, TypeStats
 from app.schemas.admin_analytics import (
+    DailyRegistrationPoint,
     PlatformRevenueSummary,
     UserGrowthStats,
     TopContentItem,
@@ -101,7 +102,46 @@ async def _user_stats(
     )).all()
     by_role = {r.role.value: r.cnt for r in role_rows}
 
-    return UserGrowthStats(total_users=total, new_users=new_users, by_role=by_role)
+    day_expr = func.date(func.timezone("UTC", User.created_at))
+    daily_q = (
+        select(day_expr.label("day"), func.count(User.id).label("cnt"))
+        .group_by(day_expr)
+        .order_by(day_expr)
+    )
+    if from_dt:
+        daily_q = daily_q.where(User.created_at >= from_dt)
+    if to_dt:
+        daily_q = daily_q.where(User.created_at <= to_dt)
+    daily_rows = (await db.execute(daily_q)).all()
+    counts_by_day: dict[date, int] = {r.day: int(r.cnt) for r in daily_rows if r.day is not None}
+
+    daily_registrations: list[DailyRegistrationPoint] = []
+    if from_dt and to_dt:
+        start_day = from_dt.astimezone(timezone.utc).date()
+        end_day = to_dt.astimezone(timezone.utc).date()
+    elif counts_by_day:
+        start_day = min(counts_by_day)
+        end_day = max(max(counts_by_day), datetime.now(timezone.utc).date())
+    else:
+        start_day = end_day = None
+
+    if start_day is not None and end_day is not None:
+        cursor = start_day
+        while cursor <= end_day:
+            daily_registrations.append(
+                DailyRegistrationPoint(
+                    date=cursor.isoformat(),
+                    count=counts_by_day.get(cursor, 0),
+                )
+            )
+            cursor += timedelta(days=1)
+
+    return UserGrowthStats(
+        total_users=total,
+        new_users=new_users,
+        by_role=by_role,
+        daily_registrations=daily_registrations,
+    )
 
 
 async def _top_content(

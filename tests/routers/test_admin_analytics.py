@@ -544,3 +544,65 @@ async def test_endpoint_top_producers_has_required_fields(client, db_session):
     assert "email" in p
     assert "total_earnings" in p
     assert "total_sales" in p
+
+
+@pytest.mark.asyncio
+async def test_endpoint_daily_registrations_zero_fills_missing_days(client, db_session):
+    admin = await _make_user(db_session, UserRole.admin)
+    u1 = User(
+        id=uuid.uuid4(),
+        email="d1a@test.com",
+        password_hash=await hash_password("x"),
+        full_name="Day 1 A",
+        role=UserRole.user,
+        created_at=datetime(2026, 6, 1, 9, 0, tzinfo=timezone.utc),
+    )
+    u2 = User(
+        id=uuid.uuid4(),
+        email="d1b@test.com",
+        password_hash=await hash_password("x"),
+        full_name="Day 1 B",
+        role=UserRole.user,
+        created_at=datetime(2026, 6, 1, 22, 30, tzinfo=timezone.utc),
+    )
+    u3 = User(
+        id=uuid.uuid4(),
+        email="d3@test.com",
+        password_hash=await hash_password("x"),
+        full_name="Day 3",
+        role=UserRole.user,
+        created_at=datetime(2026, 6, 3, 14, 0, tzinfo=timezone.utc),
+    )
+    db_session.add_all([u1, u2, u3])
+    await db_session.commit()
+
+    token = create_access_token(str(admin.id), "admin")
+    resp = await client.get(
+        "/api/v1/admin/analytics?from_date=2026-06-01&to_date=2026-06-04",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    users = resp.json()["data"]["users"]
+    assert users["new_users"] == 3
+    assert users["daily_registrations"] == [
+        {"date": "2026-06-01", "count": 2},
+        {"date": "2026-06-02", "count": 0},
+        {"date": "2026-06-03", "count": 1},
+        {"date": "2026-06-04", "count": 0},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_endpoint_daily_registrations_for_7d_period_has_continuous_days(client, db_session):
+    admin = await _make_user(db_session, UserRole.admin)
+    token = create_access_token(str(admin.id), "admin")
+    resp = await client.get(
+        "/api/v1/admin/analytics?period=7d",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    series = resp.json()["data"]["users"]["daily_registrations"]
+    # 7 days ago through today inclusive = 8 daily buckets.
+    assert len(series) == 8
+    assert sum(p["count"] for p in series) == 1
+    assert series[-1]["count"] == 1
