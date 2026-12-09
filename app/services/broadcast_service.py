@@ -166,7 +166,7 @@ async def count_recipients(db: AsyncSession, audience: BroadcastAudience) -> int
 
 
 async def create_draft(
-    db: AsyncSession, data: BroadcastDraftCreate, admin_id: uuid.UUID
+    db: AsyncSession, data: BroadcastDraftCreate, admin_id: uuid.UUID | None
 ) -> EmailBroadcast:
     row = EmailBroadcast(
         status=EmailBroadcastStatus.draft,

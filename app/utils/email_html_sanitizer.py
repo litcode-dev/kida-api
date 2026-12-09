@@ -23,10 +23,10 @@ _FULL_EMAIL_EXTRA_TAGS = frozenset({
     "table", "thead", "tbody", "tfoot", "tr", "td", "th", "center",
 })
 
-_TABLE_ATTRS = frozenset({
+_TABLE_ATTRS = (
     "width", "height", "cellpadding", "cellspacing", "align", "valign",
     "bgcolor", "border", "colspan", "rowspan", "role",
-})
+)
 
 _VOID_TAGS = frozenset({"br", "hr", "img"})
 

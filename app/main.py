@@ -24,7 +24,7 @@ import sqlalchemy.exc
 from app.middleware.error_middleware import UnhandledErrorMiddleware
 from app.middleware.logging_middleware import LoggingMiddleware
 from app.middleware.rate_limit import limiter
-from app.routers import auth, loops, stem_packs, payments, admin, downloads, likes, subscriptions, ai, drones, drum_kits, purchases, producer, newsletter, push_notifications, app_download, admin_apps, loop_requests, contact, notifications
+from app.routers import auth, loops, stem_packs, payments, admin, downloads, likes, subscriptions, ai, drones, drum_kits, purchases, producer, newsletter, push_notifications, app_download, admin_apps, loop_requests, contact, notifications, mcp
 
 structlog.configure(
     processors=[
@@ -87,6 +87,7 @@ _tags_metadata = [
     {"name": "app", "description": "Public desktop app download requests."},
     {"name": "loop-requests", "description": "Authenticated user requests for new loops."},
     {"name": "notifications", "description": "The user's in-app notifications, with a live WebSocket feed at /api/v1/notifications/ws."},
+    {"name": "mcp", "description": "Remote MCP server at /mcp for AI agents designing customized email broadcast drafts."},
     {"name": "health", "description": "Service health check."},
 ]
 
@@ -213,6 +214,7 @@ app.include_router(loop_requests.router, prefix=PREFIX)
 app.include_router(contact.router, prefix=PREFIX)
 app.include_router(notifications.router, prefix=PREFIX)
 app.include_router(notifications.admin_router, prefix=PREFIX)
+app.include_router(mcp.router)
 
 
 @app.get("/health", tags=["health"])

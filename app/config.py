@@ -298,6 +298,11 @@ class Settings(BaseSettings):
     # Sentry
     sentry_dsn: str = ""
 
+    # Remote MCP server (/mcp) — optional static bearer key for sharing with
+    # AI agents (Claude, Cursor, ChatGPT, etc.) without issuing a short-lived
+    # admin JWT. Generate with: openssl rand -hex 32. Admin JWTs also work.
+    mcp_api_key: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:
