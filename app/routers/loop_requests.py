@@ -1,3 +1,4 @@
+from app.tasks.dispatch import enqueue
 import uuid
 from datetime import datetime, timezone
 
@@ -74,7 +75,7 @@ async def create_loop_request(
     # The request is saved; a broker outage must not report that as a failure
     # the user would retry — it would only duplicate the row.
     try:
-        send_loop_request_admin_notification.delay(str(loop_request.id))
+        await enqueue(send_loop_request_admin_notification, str(loop_request.id))
     except Exception as exc:  # noqa: BLE001 - the request is already stored
         log.error(
             "loop_request_admin_email.enqueue_failed",

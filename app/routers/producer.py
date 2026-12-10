@@ -1,3 +1,4 @@
+from app.tasks.dispatch import enqueue
 # app/routers/producer.py
 import uuid
 from datetime import date
@@ -140,7 +141,7 @@ async def upload_loop(
         tags=[t.strip() for t in tags.split(",") if t.strip()],
     )
     loop = await loop_service.create_loop(db, file, data, producer.id, thumbnail=thumbnail)
-    process_loop_upload.delay(str(loop.id))
+    await enqueue(process_loop_upload, str(loop.id))
     return success(LoopResponse.model_validate(loop).model_dump(), "Loop upload queued")
 
 
@@ -195,7 +196,7 @@ async def update_loop(
         db, loop_id, data, thumbnail=thumbnail, file=file
     )
     if should_reprocess:
-        process_loop_upload.delay(str(loop_id))
+        await enqueue(process_loop_upload, str(loop_id))
     [data] = await loop_service.serialize_loops(db, [loop])
     return success(data, "Loop updated")
 
@@ -310,7 +311,7 @@ async def upload_drone(
     except Exception as e:
         _structlog.get_logger().warning("cache_invalidation_failed", endpoint="upload_drone", error=str(e))
     for pad in drone.pads:
-        process_drone_upload.delay(str(pad.id))
+        await enqueue(process_drone_upload, str(pad.id))
     return success(DroneResponse.model_validate(drone).model_dump(), "Drone pad upload queued")
 
 
@@ -362,7 +363,7 @@ async def bulk_upload_drones(
     except Exception as e:
         _structlog.get_logger().warning("cache_invalidation_failed", endpoint="bulk_upload_drones", error=str(e))
     for pad in pads:
-        process_drone_upload.delay(str(pad.id))
+        await enqueue(process_drone_upload, str(pad.id))
 
     return success(
         DroneResponse.model_validate(drone).model_dump(),
@@ -460,7 +461,7 @@ async def replace_drone_pad_audio(
         await cache_service.delete_pattern("drone:list:*")
     except Exception as e:
         _structlog.get_logger().warning("cache_invalidation_failed", endpoint="replace_drone_pad_audio", error=str(e))
-    process_drone_upload.delay(str(pad_id))
+    await enqueue(process_drone_upload, str(pad_id))
     return success({"pad_id": str(pad.id), "status": pad.status}, "Pad audio replacement queued")
 
 
@@ -510,7 +511,7 @@ async def create_drum_kit(
         db, data, producer.id, sample_files, labels, thumbnail=thumbnail
     )
     for sid in sample_ids:
-        process_drum_sample_upload.delay(sid)
+        await enqueue(process_drum_sample_upload, sid)
     try:
         await cache_service.delete_pattern("drum_kit:list:*")
     except Exception as e:
@@ -594,5 +595,5 @@ async def replace_drum_sample_audio(
     existing = await drum_kit_service.get_drum_kit(db, kit_id)
     _assert_owns(existing, producer, "drum kit")
     sample = await drum_kit_service.replace_sample_audio(db, kit_id, sample_id, file)
-    process_drum_sample_upload.delay(str(sample_id))
+    await enqueue(process_drum_sample_upload, str(sample_id))
     return success({"sample_id": str(sample.id), "status": sample.status}, "Sample audio replacement queued")

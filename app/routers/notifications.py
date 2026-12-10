@@ -197,7 +197,8 @@ EventFn = Callable[[AsyncSession, str], Awaitable[dict | None]]
 
 async def _send_count(websocket: WebSocket, count: CountFn) -> None:
     async with session_factory() as db:
-        await websocket.send_json(await count(db))
+        message = await count(db)
+    await websocket.send_json(message)
 
 
 async def _relay_events(websocket: WebSocket, pubsub, on_event: EventFn) -> None:

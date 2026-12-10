@@ -1,3 +1,4 @@
+from app.tasks.dispatch import enqueue
 import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,7 +58,7 @@ async def generate_loop(
     await db.refresh(gen)
 
     from app.tasks.ai_tasks import generate_ai_loop_task
-    generate_ai_loop_task.delay(str(gen.id))
+    await enqueue(generate_ai_loop_task, str(gen.id))
 
     return success(AIGenerationResponse.model_validate(gen).model_dump(), "Generation started")
 

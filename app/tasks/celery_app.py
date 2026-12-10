@@ -22,6 +22,18 @@ celery_app = Celery(
 )
 
 celery_app.conf.broker_connection_retry_on_startup = True
+celery_app.conf.broker_connection_timeout = 3
+celery_app.conf.broker_transport_options = {
+    "socket_connect_timeout": 3,
+    "socket_timeout": 3,
+    "retry_on_timeout": False,
+}
+celery_app.conf.task_publish_retry_policy = {
+    "max_retries": 2,
+    "interval_start": 0,
+    "interval_step": 0.2,
+    "interval_max": 0.5,
+}
 
 
 @worker_init.connect

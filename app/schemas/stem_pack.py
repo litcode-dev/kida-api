@@ -173,6 +173,23 @@ class StemArrangementResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class StemPackSummaryResponse(BaseModel):
+    id: uuid.UUID
+    title: str
+    slug: str
+    loop_id: uuid.UUID | None
+    genre: Genre
+    pack_type: StemPackType
+    bpm: int
+    key: str
+    tags: list[str]
+    price: Decimal
+    description: str | None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 class StemPackResponse(BaseModel):
     id: uuid.UUID
     title: str

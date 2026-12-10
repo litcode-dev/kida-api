@@ -2,7 +2,7 @@ import uuid
 import re
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, tuple_, update
 from app.models.like import Like
 from app.models.loop import Genre, Loop
 from app.models.purchase import Purchase
@@ -173,11 +173,59 @@ async def list_loops(db: AsyncSession, filters: LoopFilter) -> tuple[list[Loop],
     count_q = select(func.count()).select_from(q.subquery())
     total = await db.scalar(count_q)
 
+    # Aggregate likes once for ranking the catalogue, instead of executing a
+    # correlated count for every candidate row before the LIMIT is applied.
+    liked_order = None
+    if filters.sort == "most_liked":
+        likes = (
+            select(Like.loop_id, func.count(Like.id).label("count"))
+            .where(Like.loop_id.is_not(None)).group_by(Like.loop_id).subquery()
+        )
+        q = q.outerjoin(likes, likes.c.loop_id == Loop.id)
+        liked_order = func.coalesce(likes.c.count, 0).desc()
+
+    if filters.after is not None:
+        marker = (await db.execute(select(
+            Loop.id, Loop.position, Loop.created_at, Loop.time_signature,
+            Loop.download_count, Loop.play_count,
+        ).where(Loop.id == filters.after))).one_or_none()
+        if marker is None:
+            raise NotFoundError("Pagination cursor loop not found")
+        older = tuple_(Loop.created_at, Loop.id) < tuple_(
+            marker.created_at, marker.id,
+            types=(Loop.created_at.type, Loop.id.type),
+        )
+        if filters.sort == "custom":
+            if marker.position is None:
+                after = and_(Loop.position.is_(None), older)
+            else:
+                after = or_(
+                    Loop.position.is_(None), Loop.position > marker.position,
+                    and_(Loop.position == marker.position, older),
+                )
+        elif filters.sort in ("most_downloaded", "most_played", "most_liked"):
+            if filters.sort == "most_liked":
+                value = await db.scalar(select(func.count(Like.id)).where(Like.loop_id == marker.id))
+                metric = func.coalesce(likes.c.count, 0)
+            elif filters.sort == "most_downloaded":
+                value, metric = marker.download_count, Loop.download_count
+            else:
+                value, metric = marker.play_count, Loop.play_count
+            after = or_(metric < value, and_(metric == value, Loop.id < marker.id))
+        else:
+            after = older
+        searched = _searched_time_signature(filters.search) if filters.search else None
+        if searched:
+            rank = case((Loop.time_signature == searched, 0), else_=1)
+            marker_rank = 0 if marker.time_signature == searched else 1
+            after = or_(rank > marker_rank, and_(rank == marker_rank, after))
+        q = q.where(after)
+
     sort_map = {
         "newest": [Loop.created_at.desc()],
         "most_downloaded": [Loop.download_count.desc()],
         "most_played": [Loop.play_count.desc()],
-        "most_liked": [like_count_expr().desc()],
+        "most_liked": [liked_order],
         # Arranged loops first, in the order an admin put them; the rest after,
         # newest first, so an upload nobody has placed yet is still listed.
         "custom": [Loop.position.asc().nulls_last(), Loop.created_at.desc()],

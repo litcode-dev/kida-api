@@ -136,7 +136,7 @@ def _search_clause(query: str):
     return or_(*clauses)
 
 
-async def list_stem_packs(db: AsyncSession, filters: StemPackFilter) -> tuple[list[StemPack], int]:
+async def list_stem_packs(db: AsyncSession, filters: StemPackFilter, *, include_details: bool = True) -> tuple[list[StemPack], int]:
     q = select(StemPack)
     if filters.ready_only:
         q = q.where(readiness.stem_pack_is_ready())
@@ -152,8 +152,8 @@ async def list_stem_packs(db: AsyncSession, filters: StemPackFilter) -> tuple[li
         q = q.where(StemPack.tags.overlap(filters.tags))
 
     total = await db.scalar(select(func.count()).select_from(q.subquery()))
-    q = (
-        q.options(
+    if include_details:
+        q = q.options(
             selectinload(StemPack.stems),
             selectinload(StemPack.parts).selectinload(StemPart.stems),
             # The item's part comes along too: clients render the running order
@@ -163,6 +163,7 @@ async def list_stem_packs(db: AsyncSession, filters: StemPackFilter) -> tuple[li
             .selectinload(StemArrangementItem.part),
             selectinload(StemPack.arrangements).selectinload(StemArrangement.tracks),
         )
+    q = (q
         .order_by(StemPack.created_at.desc())
         .offset((filters.page - 1) * filters.page_size)
         .limit(filters.page_size)

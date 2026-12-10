@@ -1,9 +1,11 @@
 """CRUD, validation, sending, and sent-history recording for admin push notifications."""
 import uuid
-from datetime import datetime, timezone
+import asyncio
+import anyio
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.exceptions import AppError, ConflictError, NotFoundError
@@ -72,17 +74,24 @@ async def get_broadcast(
 ) -> PushBroadcast:
     stmt = select(PushBroadcast).where(PushBroadcast.id == broadcast_id)
     if for_update:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     row = await db.scalar(stmt)
     if row is None:
         raise NotFoundError("Push broadcast not found")
     return row
 
 
+def _assert_not_dispatching(row):
+    if (row.dispatch_token and row.dispatch_started_at
+            and row.dispatch_started_at > datetime.now(timezone.utc) - timedelta(minutes=5)):
+        raise ConflictError("Push notification is being sent")
+
+
 async def update_draft(
     db: AsyncSession, broadcast_id: uuid.UUID, data: PushDraftUpdate
 ) -> PushBroadcast:
-    row = await get_broadcast(db, broadcast_id)
+    row = await get_broadcast(db, broadcast_id, for_update=True)
+    _assert_not_dispatching(row)
     if row.status != PushBroadcastStatus.draft:
         raise ConflictError("Sent push notifications cannot be edited")
 
@@ -109,7 +118,8 @@ async def update_draft(
 
 
 async def delete_draft(db: AsyncSession, broadcast_id: uuid.UUID) -> None:
-    row = await get_broadcast(db, broadcast_id)
+    row = await get_broadcast(db, broadcast_id, for_update=True)
+    _assert_not_dispatching(row)
     if row.status != PushBroadcastStatus.draft:
         raise ConflictError("Sent push notifications cannot be deleted")
     await db.delete(row)
@@ -149,15 +159,7 @@ def _validate_draft_for_send(row: PushBroadcast) -> list[uuid.UUID]:
     return []
 
 
-async def send_draft(
-    db: AsyncSession, broadcast_id: uuid.UUID
-) -> tuple[PushBroadcast, list[str]]:
-    """Lock, validate, dispatch via OneSignal, and mark a push draft as sent."""
-    row = await get_broadcast(db, broadcast_id, for_update=True)
-    if row.status != PushBroadcastStatus.draft:
-        raise ConflictError("Push notification has already been sent")
-
-    parsed_user_ids = _validate_draft_for_send(row)
+async def _deliver(row, users):
     unreachable: list[str] = []
     recipients_count: int | None = None
     onesignal_resp: dict | list | None = None
@@ -184,9 +186,7 @@ async def send_draft(
         recipients_count = _extract_recipients_count(result["body"])
 
     elif row.target_type == PushTargetType.user:
-        user = await db.get(User, parsed_user_ids[0])
-        if not user:
-            raise NotFoundError("User not found")
+        user = users[0]
         result = await onesignal_service.send_to_user(
             str(user.id),
             title=row.title,
@@ -201,13 +201,6 @@ async def send_draft(
         recipients_count = 1
 
     elif row.target_type == PushTargetType.users:
-        users = (
-            await db.execute(
-                select(User.id, User.onesignal_player_id).where(User.id.in_(parsed_user_ids))
-            )
-        ).all()
-        if not users:
-            raise NotFoundError("None of the specified users exist")
         result = await onesignal_service.send_to_external_ids(
             [str(uid) for uid, _ in users],
             title=row.title,
@@ -222,14 +215,76 @@ async def send_draft(
             raise NotFoundError("None of the specified users have a device subscribed to push")
         onesignal_resp = [r["body"] for r in result["responses"]]
 
+    return unreachable, recipients_count, onesignal_resp
+
+
+async def send_draft(
+    db: AsyncSession, broadcast_id: uuid.UUID,
+) -> tuple[PushBroadcast, list[str]]:
+    """Claim in a short transaction, send without a DB checkout, then finalize.
+
+    A crashed claim is recoverable after five minutes. Requests to OneSignal
+    use stable delivery keys, so retrying an uncertain send does not fan out
+    the same notification again within OneSignal's 30-day idempotency window.
+    """
+    row = await get_broadcast(db, broadcast_id, for_update=True)
+    _assert_not_dispatching(row)
+    if row.status != PushBroadcastStatus.draft:
+        raise ConflictError("Push notification has already been sent")
+    parsed_user_ids = _validate_draft_for_send(row)
+    users = []
+    if row.target_type in (PushTargetType.user, PushTargetType.users):
+        users = (await db.execute(
+            select(User.id, User.onesignal_player_id)
+            .where(User.id.in_(parsed_user_ids)).order_by(User.id)
+        )).all()
+        if not users:
+            raise NotFoundError("User not found" if row.target_type == PushTargetType.user
+                                else "None of the specified users exist")
+
+    token = uuid.uuid4()
     now = datetime.now(timezone.utc)
-    row.status = PushBroadcastStatus.sent
-    row.sent_at = now
-    row.updated_at = now
-    row.recipients_count = recipients_count
-    row.onesignal_response = onesignal_resp
+    claimed = await db.scalar(
+        update(PushBroadcast).where(
+            PushBroadcast.id == broadcast_id,
+            PushBroadcast.status == PushBroadcastStatus.draft,
+            or_(PushBroadcast.dispatch_token.is_(None),
+                PushBroadcast.dispatch_started_at < now - timedelta(minutes=5)),
+        ).values(dispatch_token=token, dispatch_started_at=now)
+        .returning(PushBroadcast.id)
+    )
+    if claimed is None:
+        await db.rollback()
+        raise ConflictError("Push notification is already being sent")
     await db.commit()
-    await db.refresh(row)
+
+    try:
+        # Saved drafts cap explicit targets at 1,000. Keep dispatch bounded
+        # below the claim lease even if the provider stops making progress.
+        async with asyncio.timeout(120):
+            with onesignal_service.idempotent_delivery(broadcast_id):
+                unreachable, recipients_count, onesignal_resp = await _deliver(row, users)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await db.rollback()
+            await db.execute(update(PushBroadcast).where(
+                PushBroadcast.id == broadcast_id, PushBroadcast.dispatch_token == token,
+            ).values(dispatch_token=None, dispatch_started_at=None))
+            await db.commit()
+        raise
+
+    now = datetime.now(timezone.utc)
+    row = await db.scalar(update(PushBroadcast).where(
+        PushBroadcast.id == broadcast_id, PushBroadcast.dispatch_token == token,
+    ).values(
+        status=PushBroadcastStatus.sent, sent_at=now, updated_at=now,
+        recipients_count=recipients_count, onesignal_response=onesignal_resp,
+        dispatch_token=None, dispatch_started_at=None,
+    ).returning(PushBroadcast).execution_options(populate_existing=True))
+    if row is None:
+        await db.rollback()
+        raise ConflictError("Push dispatch claim has expired")
+    await db.commit()
     return row, unreachable
 
 

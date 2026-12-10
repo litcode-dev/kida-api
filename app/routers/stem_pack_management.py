@@ -6,6 +6,7 @@ copies of seventeen routes in step, the routes are built once here and mounted
 twice — with ``enforce_ownership`` on for producers, who may only edit their
 own packs, and off for admins, who may edit anyone's.
 """
+from app.tasks.dispatch import enqueue
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
@@ -259,7 +260,7 @@ def build_stem_pack_router(actor_dependency, enforce_ownership: bool) -> APIRout
         await owned(db, pack_id, actor)
         data = parse_model(StemCreate, instrument=instrument, label=label, part_id=part_id)
         stem = await stem_pack_service.add_stem_to_pack(db, pack_id, file, data)
-        process_stem_upload.delay(str(stem.id))
+        await enqueue(process_stem_upload, str(stem.id))
         return success(
             StemResponse.model_validate(stem).model_dump(mode="json"), "Stem upload queued"
         )
@@ -310,7 +311,7 @@ def build_stem_pack_router(actor_dependency, enforce_ownership: bool) -> APIRout
         ]
         stems = await stem_pack_service.add_stems_to_pack(db, pack_id, files, stems_data)
         for stem in stems:
-            process_stem_upload.delay(str(stem.id))
+            await enqueue(process_stem_upload, str(stem.id))
         return success(
             [StemResponse.model_validate(s).model_dump(mode="json") for s in stems],
             f"{len(stems)} stem(s) upload queued",
@@ -335,7 +336,7 @@ def build_stem_pack_router(actor_dependency, enforce_ownership: bool) -> APIRout
     ):
         await owned(db, pack_id, actor)
         stem = await stem_pack_service.replace_stem_audio(db, pack_id, stem_id, file)
-        process_stem_upload.delay(str(stem.id))
+        await enqueue(process_stem_upload, str(stem.id))
         return success(
             {"stem_id": str(stem.id), "status": stem.status}, "Stem audio replacement queued"
         )
@@ -407,7 +408,7 @@ def build_stem_pack_router(actor_dependency, enforce_ownership: bool) -> APIRout
         arrangement = await stem_arrangement_service.create_arrangement(
             db, pack_id, body, actor.id
         )
-        render_stem_arrangement.delay(str(arrangement.id))
+        await enqueue(render_stem_arrangement, str(arrangement.id))
         return success(
             stem_arrangement_service.payload(arrangement),
             "Arrangement created, render queued",
@@ -447,7 +448,7 @@ def build_stem_pack_router(actor_dependency, enforce_ownership: bool) -> APIRout
             db, pack_id, arrangement_id, body
         )
         if should_render:
-            render_stem_arrangement.delay(str(arrangement.id))
+            await enqueue(render_stem_arrangement, str(arrangement.id))
         return success(
             stem_arrangement_service.payload(arrangement),
             "Arrangement re-render queued" if should_render else "Arrangement updated",
@@ -468,7 +469,7 @@ def build_stem_pack_router(actor_dependency, enforce_ownership: bool) -> APIRout
     ):
         await owned(db, pack_id, actor)
         arrangement = await stem_arrangement_service.rerender(db, pack_id, arrangement_id)
-        render_stem_arrangement.delay(str(arrangement.id))
+        await enqueue(render_stem_arrangement, str(arrangement.id))
         return success(stem_arrangement_service.payload(arrangement), "Render queued")
 
     @router.delete("/{pack_id}/arrangements/{arrangement_id}", summary="Delete an arrangement")

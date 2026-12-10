@@ -1,3 +1,4 @@
+from app.tasks.dispatch import enqueue
 import secrets
 
 import structlog
@@ -89,7 +90,7 @@ async def register(
     # email — /auth/resend-verification is the recovery path instead.
     try:
         from app.tasks.notification_tasks import send_verification_email
-        send_verification_email.delay(str(user.id), code, auth_service.VERIFY_CODE_TTL_MINUTES)
+        await enqueue(send_verification_email, str(user.id), code, auth_service.VERIFY_CODE_TTL_MINUTES)
     except Exception as exc:  # noqa: BLE001 - the account is already created
         log.error("verification_email.enqueue_failed", user_id=str(user.id), error=str(exc))
     return success(
@@ -122,7 +123,7 @@ async def resend_verification(
     if result is not None:
         user_id, code = result
         from app.tasks.notification_tasks import send_verification_email
-        send_verification_email.delay(user_id, code, auth_service.VERIFY_CODE_TTL_MINUTES)
+        await enqueue(send_verification_email, user_id, code, auth_service.VERIFY_CODE_TTL_MINUTES)
     return success(message="If your email is registered and unverified, a new verification code has been sent.")
 
 

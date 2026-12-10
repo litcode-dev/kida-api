@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.models.drone_pad import Drone
 from app.models.drum_kit import DrumKit
@@ -121,6 +122,7 @@ def push_message(sections: list[tuple[str, str, list[DigestItem]]]) -> str:
 async def _ready_loops(db: AsyncSession) -> list[Loop]:
     result = await db.scalars(
         select(Loop)
+        .options(load_only(Loop.id, Loop.title, Loop.genre, Loop.bpm, raiseload=True))
         .where(Loop.announced_at.is_(None), Loop.status == "ready")
         .order_by(Loop.created_at)
     )
@@ -131,6 +133,7 @@ async def _ready_drum_kits(db: AsyncSession) -> list[DrumKit]:
     # Ready means every sample finished processing, and there is at least one.
     result = await db.scalars(
         select(DrumKit)
+        .options(load_only(DrumKit.id, DrumKit.title, raiseload=True))
         .where(DrumKit.announced_at.is_(None), readiness.drum_kit_is_ready())
         .order_by(DrumKit.created_at)
     )
@@ -140,6 +143,7 @@ async def _ready_drum_kits(db: AsyncSession) -> list[DrumKit]:
 async def _ready_drones(db: AsyncSession) -> list[Drone]:
     result = await db.scalars(
         select(Drone)
+        .options(load_only(Drone.id, Drone.title, raiseload=True))
         .where(Drone.announced_at.is_(None), readiness.drone_is_ready())
         .order_by(Drone.created_at)
     )
@@ -149,6 +153,10 @@ async def _ready_drones(db: AsyncSession) -> list[Drone]:
 async def _ready_stem_packs(db: AsyncSession) -> list[StemPack]:
     result = await db.scalars(
         select(StemPack)
+        .options(load_only(
+            StemPack.id, StemPack.title, StemPack.genre, StemPack.bpm,
+            StemPack.pack_type, raiseload=True,
+        ))
         .where(
             StemPack.announced_at.is_(None),
             StemPack.published_at.is_not(None),

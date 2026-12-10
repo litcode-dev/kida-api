@@ -49,6 +49,8 @@ class PushBroadcast(Base):
     )
     recipients_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     onesignal_response: Mapped[dict | list | None] = mapped_column(JSONB, nullable=True)
+    dispatch_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    dispatch_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

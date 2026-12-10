@@ -1,3 +1,4 @@
+from app.tasks.dispatch import enqueue
 from fastapi import APIRouter, Request
 
 from app.middleware.rate_limit import limiter
@@ -24,7 +25,7 @@ router = APIRouter(prefix="/contact", tags=["contact"])
 )
 @limiter.limit("5/hour")
 async def send_contact_message(request: Request, body: ContactMessageCreate):
-    send_contact_admin_notification.delay(
+    await enqueue(send_contact_admin_notification,
         name=body.name,
         email=body.email,
         subject=body.subject,

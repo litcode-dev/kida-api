@@ -1,4 +1,3 @@
-import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -6,6 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.utils.async_map import bounded_map
 from app.database import get_db
 from app.exceptions import AppError
 from app.middleware.auth_middleware import get_current_user
@@ -21,6 +21,7 @@ from app.schemas.stem_pack import (
     StemPackDownloadResponse,
     StemPackFilter,
     StemPackResponse,
+    StemPackSummaryResponse,
 )
 from app.services import (
     like_service, s3_service, stem_arrangement_service, stem_pack_service,
@@ -42,7 +43,7 @@ async def _preview_url(item) -> str | None:
 
 async def _arrangement_to_dict(arrangement) -> dict:
     data = stem_arrangement_service.payload(arrangement)
-    preview_urls = await asyncio.gather(*[_preview_url(t) for t in arrangement.tracks])
+    preview_urls = await bounded_map(_preview_url, arrangement.tracks)
     for track_data, preview_url in zip(data["tracks"], preview_urls):
         track_data["preview_url"] = preview_url
     return data
@@ -56,7 +57,7 @@ async def _pack_to_dict(pack) -> dict:
     stems = {s.id: s for s in list(pack.stems) + [s for p in pack.parts for s in p.stems]}
     preview_urls = dict(zip(
         stems.keys(),
-        await asyncio.gather(*[_preview_url(s) for s in stems.values()]),
+        await bounded_map(_preview_url, stems.values()),
     ))
     for stem_data in data["stems"]:
         stem_data["preview_url"] = preview_urls.get(uuid.UUID(str(stem_data["id"])))
@@ -64,9 +65,7 @@ async def _pack_to_dict(pack) -> dict:
         for stem_data in part_data["stems"]:
             stem_data["preview_url"] = preview_urls.get(uuid.UUID(str(stem_data["id"])))
 
-    data["arrangements"] = list(await asyncio.gather(
-        *[_arrangement_to_dict(a) for a in pack.arrangements]
-    ))
+    data["arrangements"] = await bounded_map(_arrangement_to_dict, pack.arrangements, concurrency=1)
     return data
 
 
@@ -93,6 +92,7 @@ async def list_stem_packs(
     tags: str | None = Query(None, description="Comma-separated tags"),
     page: int = Query(1, description="Page number; anything below 1 is treated as 1"),
     page_size: int = Query(20, description="Results per page, clamped to 100"),
+    include_details: bool = Query(True, description="Set false for catalogue metadata without stems, parts or arrangements"),
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
@@ -105,9 +105,14 @@ async def list_stem_packs(
         page=page,
         page_size=page_size,
     )
-    packs, total = await stem_pack_service.list_stem_packs(db, filters)
+    packs, total = await stem_pack_service.list_stem_packs(db, filters, include_details=include_details)
+    if include_details:
+        items = await bounded_map(_pack_to_dict, packs, concurrency=1)
+    else:
+        # Validate only metadata; never traverse or sign child relationships.
+        items = [StemPackSummaryResponse.model_validate(p).model_dump(mode="json") for p in packs]
     return success({
-        "items": list(await asyncio.gather(*[_pack_to_dict(p) for p in packs])),
+        "items": items,
         "total": total,
         "page": filters.page,
         "page_size": filters.page_size,
@@ -137,9 +142,7 @@ async def list_arrangements(
     pack_id: uuid.UUID, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)
 ):
     arrangements = await stem_arrangement_service.list_arrangements(db, pack_id)
-    return success(list(await asyncio.gather(
-        *[_arrangement_to_dict(a) for a in arrangements]
-    )))
+    return success(await bounded_map(_arrangement_to_dict, arrangements, concurrency=1))
 
 
 @router.get(

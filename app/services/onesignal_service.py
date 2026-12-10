@@ -1,4 +1,9 @@
 from urllib.parse import quote
+from contextlib import contextmanager
+from contextvars import ContextVar
+import hashlib
+import json
+import uuid
 
 import httpx
 import structlog
@@ -11,6 +16,29 @@ ONESIGNAL_API_URL = "https://onesignal.com/api/v1/notifications"
 # The user/subscription endpoints live on the newer host and use "Key" auth
 # rather than the legacy "Basic" the notifications endpoint above still takes.
 ONESIGNAL_BASE_URL = "https://api.onesignal.com"
+_delivery_id: ContextVar[str | None] = ContextVar("onesignal_delivery_id", default=None)
+
+
+@contextmanager
+def idempotent_delivery(broadcast_id):
+    token = _delivery_id.set(str(broadcast_id))
+    try:
+        yield
+    finally:
+        _delivery_id.reset(token)
+
+
+def _with_idempotency(payload):
+    delivery_id = _delivery_id.get()
+    if delivery_id is None:
+        return payload
+    # A saved broadcast has a random UUID. Hash its identity and the exact
+    # request so retries reuse a UUIDv4 key while different targets/batches
+    # (including subscription fallbacks) receive distinct keys.
+    digest = hashlib.sha256(
+        (delivery_id + json.dumps(payload, sort_keys=True)).encode()
+    ).digest()
+    return {**payload, "idempotency_key": str(uuid.UUID(bytes=digest[:16], version=4))}
 
 
 def _headers() -> dict:
@@ -57,6 +85,7 @@ def delivery_problem(settings=None) -> str | None:
 
 
 async def _post(payload: dict) -> dict:
+    payload = _with_idempotency(payload)
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.post(ONESIGNAL_API_URL, json=payload, headers=_headers())
     try:
@@ -89,6 +118,7 @@ SEND_BATCH = 2000
 
 async def _post_targeted(target: dict, content: dict) -> dict:
     payload = {"app_id": _app_id(), "target_channel": "push", **target, **content}
+    payload = _with_idempotency(payload)
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.post(
             f"{ONESIGNAL_BASE_URL}/notifications", json=payload, headers=_key_headers()

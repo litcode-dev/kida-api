@@ -1,3 +1,4 @@
+from app.tasks.dispatch import enqueue
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -118,7 +119,7 @@ async def request_download(
             data=data,
         )
 
-    send_app_download_email.delay(str(result.request.id))
+    await enqueue(send_app_download_email, str(result.request.id))
     data["link_sent"] = True
     return success(message="Download link sent", data=data)
 

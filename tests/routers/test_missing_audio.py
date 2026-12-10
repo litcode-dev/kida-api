@@ -185,3 +185,18 @@ async def test_a_store_error_is_not_read_as_a_missing_object(db_session):
     with patch("app.services.s3_service._get_client", return_value=MagicMock(head_object=head)):
         with pytest.raises(ClientError):
             await s3_service.object_exists("loops/encrypted/x.wav.enc")
+
+
+async def test_preview_releases_database_before_opening_storage(client, db_session):
+    from fastapi.responses import Response
+    user = await _user(db_session)
+    loop = await _loop(db_session, user.id)
+    async def stream(*args, **kwargs):
+        assert not db_session.in_transaction()
+        return Response(b'audio', media_type='audio/mpeg')
+    with patch('app.routers.loops.stream_stored_object', new=stream), patch(
+        'app.services.s3_service.generate_presigned_url', new=AsyncMock(return_value='https://store/audio'),
+    ):
+        response = await client.get(f'/api/v1/loops/{loop.id}/preview', headers=_headers(user))
+    assert response.status_code == 200
+    assert response.content == b'audio'

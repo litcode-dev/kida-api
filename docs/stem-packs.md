@@ -4,6 +4,11 @@
 **Base URL:** `/api/v1` — every path below is relative to it.
 **Auth:** every endpoint requires `Authorization: Bearer <access token>`.
 
+For catalogue grids, request `GET /stem-packs?include_details=false` to return
+pack metadata without loading or signing stems, parts, or arrangements. Fetch
+`GET /stem-packs/{id}` when opening a pack. Omitting `include_details` keeps the
+existing full response. Preview signing in full responses uses bounded workers.
+
 ---
 
 ## 1. What a stem pack is

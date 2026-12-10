@@ -16,7 +16,11 @@ async def _call_suno(prompt: str, style_prompt: str | None) -> bytes:
     if style_prompt:
         payload["tags"] = style_prompt
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    # Polls are five seconds apart; HTTPX's default five-second keepalive
+    # expiry would discard the connection just before the next poll.
+    async with httpx.AsyncClient(
+        timeout=30.0, limits=httpx.Limits(keepalive_expiry=30.0),
+    ) as client:
         resp = await client.post(
             f"{settings.suno_api_url}/api/generate",
             json=payload,
@@ -25,31 +29,30 @@ async def _call_suno(prompt: str, style_prompt: str | None) -> bytes:
         resp.raise_for_status()
         clips = resp.json()
 
-    clip_id = clips[0]["id"]
-    audio_url: str | None = None
+        clip_id = clips[0]["id"]
+        audio_url: str | None = None
 
-    for _ in range(60):  # poll up to 5 minutes (60 × 5s)
-        await asyncio.sleep(5)
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        for _ in range(60):  # poll up to 5 minutes (60 × 5s)
+            await asyncio.sleep(5)
             poll = await client.get(
                 f"{settings.suno_api_url}/api/get?ids={clip_id}",
                 headers=headers,
+                timeout=15.0,
             )
             poll.raise_for_status()
             items = poll.json()
 
-        clip = items[0]
-        if clip.get("status") == "streaming":
-            audio_url = clip["audio_url"]
-            break
-        if clip.get("status") in ("error", "failed"):
-            raise AppError(f"Suno generation failed: {clip.get('error', 'unknown')}")
+            clip = items[0]
+            if clip.get("status") == "streaming":
+                audio_url = clip["audio_url"]
+                break
+            if clip.get("status") in ("error", "failed"):
+                raise AppError(f"Suno generation failed: {clip.get('error', 'unknown')}")
 
-    if not audio_url:
-        raise AppError("Suno generation timed out after 5 minutes")
+        if not audio_url:
+            raise AppError("Suno generation timed out after 5 minutes")
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        audio_resp = await client.get(audio_url)
+        audio_resp = await client.get(audio_url, timeout=60.0)
         audio_resp.raise_for_status()
         return audio_resp.content
 

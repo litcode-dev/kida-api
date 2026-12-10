@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from redis.asyncio import Redis
 from app.database import get_db
 from app.services.auth_service import decode_access_token, get_user_by_id
+from app.services import redis_service
 from app.models.user import ADMIN_ROLES, User, UserRole
 from app.exceptions import UnauthorizedError, ForbiddenError
 
@@ -11,13 +12,8 @@ bearer = HTTPBearer()
 
 
 async def get_redis() -> Redis:
-    from app.config import get_settings
-    settings = get_settings()
-    r = Redis.from_url(settings.redis_url, decode_responses=True)
-    try:
+    async with redis_service.client() as r:
         yield r
-    finally:
-        await r.aclose()
 
 
 async def get_current_user(

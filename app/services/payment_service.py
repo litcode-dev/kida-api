@@ -1,3 +1,4 @@
+from app.tasks.dispatch import enqueue
 import uuid
 
 import structlog
@@ -123,7 +124,7 @@ async def handle_webhook(
     # The purchase is recorded; a broker outage must not undo it.
     try:
         from app.tasks.notification_tasks import send_purchase_confirmation
-        send_purchase_confirmation.delay(str(user_id), str(purchase.id))
+        await enqueue(send_purchase_confirmation, str(user_id), str(purchase.id))
     except Exception as exc:  # noqa: BLE001 - the purchase is already committed
         log.error(
             "purchase_confirmation.enqueue_failed",
@@ -142,7 +143,7 @@ async def _fulfill_app_download(
     # The payment is recorded; a broker outage must not undo it.
     try:
         from app.tasks.notification_tasks import send_app_download_email
-        send_app_download_email.delay(str(req.id))
+        await enqueue(send_app_download_email, str(req.id))
     except Exception as exc:  # noqa: BLE001 - the request is already fulfilled
         log.error(
             "app_download_email.enqueue_failed",

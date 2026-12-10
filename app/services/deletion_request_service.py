@@ -21,6 +21,7 @@ and so no database of "people who considered leaving" to leak. The only state
 is the used-marker written when a link is redeemed.
 """
 from __future__ import annotations
+from app.tasks.dispatch import enqueue
 
 import base64
 import hashlib
@@ -148,7 +149,7 @@ async def start_request(db, email: str) -> bool:
         return False
 
     from app.tasks.deletion_tasks import send_deletion_request_email
-    send_deletion_request_email.delay(str(user.id))
+    await enqueue(send_deletion_request_email, str(user.id))
     log.info("deletion_request.sent", user_id=str(user.id))
     return True
 

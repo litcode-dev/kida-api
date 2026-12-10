@@ -1,3 +1,4 @@
+from app.tasks.dispatch import enqueue
 import asyncio
 import secrets
 import uuid
@@ -270,8 +271,8 @@ async def verify_email(db: AsyncSession, redis: Redis, email: str, code: str) ->
         from app.tasks.notification_tasks import (
             send_registration_email, send_new_user_admin_notification,
         )
-        send_registration_email.delay(str(user.id))
-        send_new_user_admin_notification.delay(str(user.id))
+        await enqueue(send_registration_email, str(user.id))
+        await enqueue(send_new_user_admin_notification, str(user.id))
     except Exception as exc:  # noqa: BLE001 - the account is already verified
         log.error(
             "registration_email.enqueue_failed", user_id=str(user.id), error=str(exc)
@@ -319,7 +320,7 @@ async def resend_verification_on_login(db: AsyncSession, redis: Redis, email: st
     code = await issue_verification_code(redis, str(user.id))
     await _start_cooldown(redis, str(user.id))
     from app.tasks.notification_tasks import send_verification_email
-    send_verification_email.delay(str(user.id), code, VERIFY_CODE_TTL_MINUTES)
+    await enqueue(send_verification_email, str(user.id), code, VERIFY_CODE_TTL_MINUTES)
     log.info("verification_code.resent_on_login", user_id=str(user.id), email=user.email)
 
 
@@ -344,7 +345,7 @@ async def request_password_reset(db: AsyncSession, redis: Redis, email: str) -> 
     await redis.setex(f"{RESET_COOLDOWN_PREFIX}{uid}", RESET_RESEND_COOLDOWN_SECONDS, "1")
     try:
         from app.tasks.notification_tasks import send_password_reset_email
-        send_password_reset_email.delay(uid, code, RESET_CODE_TTL_MINUTES)
+        await enqueue(send_password_reset_email, uid, code, RESET_CODE_TTL_MINUTES)
     except Exception as exc:  # noqa: BLE001 - the response must not reveal the account
         log.error("password_reset_email.enqueue_failed", user_id=uid, error=str(exc))
         return
@@ -392,7 +393,7 @@ async def reset_password(
     # as a failure the user would retry with a now-spent code.
     try:
         from app.tasks.notification_tasks import send_password_changed_email
-        send_password_changed_email.delay(uid)
+        await enqueue(send_password_changed_email, uid)
     except Exception as exc:  # noqa: BLE001 - the reset has already happened
         log.error("password_changed_email.enqueue_failed", user_id=uid, error=str(exc))
     log.info("password_reset.completed", user_id=uid)
@@ -586,8 +587,8 @@ async def find_or_create_oauth_user(
         from app.tasks.notification_tasks import (
             send_registration_email, send_new_user_admin_notification,
         )
-        send_registration_email.delay(str(user.id))
-        send_new_user_admin_notification.delay(str(user.id))
+        await enqueue(send_registration_email, str(user.id))
+        await enqueue(send_new_user_admin_notification, str(user.id))
         log.info("registration_email.queued", user_id=str(user.id), email=user.email)
     except Exception as exc:  # noqa: BLE001 - the account is already created
         log.error(
@@ -909,7 +910,7 @@ async def delete_user(
     )
 
     from app.tasks.notification_tasks import send_account_deleted_admin_notification
-    send_account_deleted_admin_notification.delay(
+    await enqueue(send_account_deleted_admin_notification,
         str(uid),
         user_full_name,
         user_email,
@@ -924,7 +925,7 @@ async def delete_user(
     # never runs.
     try:
         from app.tasks.deletion_tasks import propagate_account_deletion
-        propagate_account_deletion.delay(str(audit_id))
+        await enqueue(propagate_account_deletion, str(audit_id))
     except Exception as exc:  # noqa: BLE001 - the sweep will pick it up
         log.error(
             "account_deletion.propagation_enqueue_failed",

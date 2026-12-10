@@ -119,6 +119,7 @@ async def stream_preview(drone_id: uuid.UUID, db: AsyncSession = Depends(get_db)
         from app.exceptions import NotFoundError
         raise NotFoundError(f"Drone {drone_id} has no preview")
     url = await s3_service.generate_presigned_url(pad.preview_s3_key, expiry_seconds=300)
+    await db.commit()
     return await stream_stored_object(
         url,
         media_type="audio/mpeg",

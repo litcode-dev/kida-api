@@ -23,7 +23,9 @@ def _validate_wav_bytes(content: bytes) -> None:
 
 async def validate_wav_upload(file: UploadFile) -> bytes:
     """Read, size-check, and format-validate an uploaded WAV. Returns raw bytes."""
-    content = await file.read()
+    # Read just enough to reject oversized uploads, rather than allocating the
+    # entire file before applying the limit (multipart files may be on disk).
+    content = await file.read(MAX_FILE_SIZE_BYTES + 1)
     if len(content) > MAX_FILE_SIZE_BYTES:
         raise AppError("File exceeds 30 MB limit", status_code=413)
 

@@ -206,6 +206,14 @@ LOOP_SORT_DESCRIPTION = (
 
 
 class LoopFilter(BaseModel):
+    after: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def cursor_starts_at_page_one(self):
+        if self.after is not None and self.page != 1:
+            raise ValueError("Use after with page=1 or omit page")
+        return self
+
     # Public callers set this; producer and admin listings leave it off so a
     # producer can still watch their own uploads move through processing.
     ready_only: bool = False

@@ -54,13 +54,15 @@ async def lifespan(app: FastAPI):
     itself if nothing else has; the run is claimed through a unique row, so beat
     and any number of replicas still produce one email.
     """
-    from app.services import digest_scheduler
+    from app.services import digest_scheduler, redis_service
+    from app.utils import object_stream
 
-    digest_scheduler.start()
-    try:
-        yield
-    finally:
-        await digest_scheduler.stop()
+    async with redis_service.lifespan(), object_stream.lifespan():
+        digest_scheduler.start()
+        try:
+            yield
+        finally:
+            await digest_scheduler.stop()
 
 
 _tags_metadata = [

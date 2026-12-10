@@ -1,3 +1,8 @@
+import asyncio
+from contextlib import asynccontextmanager
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+
+import anyio
 import httpx
 import structlog
 from fastapi.responses import StreamingResponse
@@ -5,6 +10,51 @@ from fastapi.responses import StreamingResponse
 from app.exceptions import AppError
 
 log = structlog.get_logger()
+_clients: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
+
+
+class _NoCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie, request):
+        return False
+
+
+class _StoredObjectResponse(StreamingResponse):
+    def __init__(self, content, *, close, media_type):
+        super().__init__(content, media_type=media_type)
+        self.close_store = close
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Also runs if the response headers cannot be sent, before the
+            # body generator has started and acquired its finally block.
+            await self.close_store()
+
+
+@asynccontextmanager
+async def lifespan():
+    loop = asyncio.get_running_loop()
+    async with httpx.AsyncClient(
+        limits=httpx.Limits(max_connections=32, max_keepalive_connections=16,
+                           keepalive_expiry=30),
+        cookies=CookieJar(policy=_NoCookies()),
+    ) as client:
+        _clients[loop] = client
+        try:
+            yield
+        finally:
+            del _clients[loop]
+
+
+@asynccontextmanager
+async def _client():
+    client = _clients.get(asyncio.get_running_loop())
+    if client is not None:
+        yield client
+    else:
+        async with httpx.AsyncClient() as client:
+            yield client
 
 
 async def stream_stored_object(
@@ -22,17 +72,35 @@ async def stream_stored_object(
     The status is read before the response starts: once the first chunk is out,
     the 200 has been sent and there is no taking it back.
     """
-    client = httpx.AsyncClient()
+    lease = _client()
+    client = await lease.__aenter__()
     try:
-        response = await client.send(client.build_request("GET", url), stream=True)
-    except Exception:
-        await client.aclose()
+        request = client.build_request("GET", url)
+        # Shared clients must not carry a store's cookies into another user's
+        # request. Storage access is authorized by the signed URL alone.
+        request.headers.pop("cookie", None)
+        response = await client.send(request, stream=True)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await lease.__aexit__(None, None, None)
         raise
+
+    closed = False
+
+    async def close():
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        with anyio.CancelScope(shield=True):
+            try:
+                await response.aclose()
+            finally:
+                await lease.__aexit__(None, None, None)
 
     if response.status_code != 200:
         status_code = response.status_code
-        await response.aclose()
-        await client.aclose()
+        await close()
         if status_code == 404:
             raise AppError(
                 missing_message, status_code=409, data={"reason": "missing_object"}
@@ -48,7 +116,8 @@ async def stream_stored_object(
             async for chunk in response.aiter_bytes(8192):
                 yield chunk
         finally:
-            await response.aclose()
-            await client.aclose()
+            await close()
 
-    return StreamingResponse(_stream(), media_type=media_type)
+    return _StoredObjectResponse(
+        _stream(), media_type=media_type, close=close,
+    )

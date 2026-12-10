@@ -80,6 +80,9 @@ async def list_loops(
     ),
     page: int = 1,
     page_size: int = 20,
+    after: uuid.UUID | None = Query(
+        None, description="Continue after the last item ID, keeping the same filters and sort; omit page",
+    ),
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
@@ -95,7 +98,7 @@ async def list_loops(
         # identical to plain newest until anything is arranged. The admin
         # listing keeps `newest` strictly chronological for finding uploads.
         sort="custom" if sort == "newest" else sort,
-        page=page, page_size=page_size,
+        page=page, page_size=page_size, after=after,
     )
     loops, total = await loop_service.list_loops(db, filters)
     return success({
@@ -120,6 +123,8 @@ async def stream_preview(loop_id: uuid.UUID, db: AsyncSession = Depends(get_db),
     # until the Celery job republishes the mp3.
     loop_service.assert_loop_ready(loop)
     url = await s3_service.generate_presigned_url(loop.preview_s3_key, expiry_seconds=300)
+    # A streaming response can outlive the request handler by minutes.
+    await db.commit()
     return await stream_stored_object(
         url,
         media_type="audio/mpeg",

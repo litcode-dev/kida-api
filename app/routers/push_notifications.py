@@ -111,6 +111,7 @@ async def send_to_user(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    await db.commit()
     result = await onesignal_service.send_to_user(
         str(user.id),
         title=body.title,
@@ -151,6 +152,7 @@ async def broadcast(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
+    await db.commit()
     result = await onesignal_service.send_to_all(
         title=body.title,
         message=body.message,
@@ -184,6 +186,7 @@ async def send_to_segment(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
+    await db.commit()
     result = await onesignal_service.send_to_segment(
         segment=body.segment,
         title=body.title,
@@ -233,6 +236,7 @@ async def send_to_users(
     if not users:
         raise HTTPException(status_code=404, detail="None of the specified users exist")
 
+    await db.commit()
     result = await onesignal_service.send_to_external_ids(
         [str(uid) for uid, _ in users],
         title=body.title,

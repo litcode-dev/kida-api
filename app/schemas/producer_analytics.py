@@ -3,7 +3,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 
 class AnalyticsPeriod(str, Enum):
@@ -17,10 +17,10 @@ class AnalyticsParams(BaseModel):
     period: AnalyticsPeriod = AnalyticsPeriod.all
     from_date: date | None = None
     to_date: date | None = None
-    loops_page: int = 1
-    drones_page: int = 1
-    drum_kits_page: int = 1
-    page_size: int = 20
+    loops_page: int = Field(default=1, ge=1)
+    drones_page: int = Field(default=1, ge=1)
+    drum_kits_page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100)
 
     @model_validator(mode="after")
     def validate_dates(self) -> "AnalyticsParams":
