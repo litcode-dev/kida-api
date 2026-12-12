@@ -64,3 +64,13 @@ class LoopRequest(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The catalogue loop that answers the request, so the app can open its
+    # detail page. Optional even on a fulfilled request — "we already have
+    # this one" may not point anywhere — and only ever set while fulfilled.
+    # SET NULL: deleting the loop keeps the request, just without the link.
+    loop_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("loops.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )

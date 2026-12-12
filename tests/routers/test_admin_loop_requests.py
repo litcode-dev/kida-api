@@ -383,6 +383,7 @@ def test_the_task_emails_the_requester(monkeypatch):
         notes=None,
         status="fulfilled",
         admin_response=None,
+        loop_id=None,
         created_at=datetime(2026, 8, 26, 16, 45, tzinfo=timezone.utc),
     )
     user = UserModel(
@@ -598,6 +599,7 @@ def test_the_task_carries_the_answer_into_the_email(monkeypatch):
         notes=None,
         status="fulfilled",
         admin_response="We already have this one — search Tems in the app.",
+        loop_id=uuid.UUID("3f6c2b1e-0000-4000-8000-000000000001"),
         created_at=datetime(2026, 8, 26, 16, 45, tzinfo=timezone.utc),
     )
     user = UserModel(
@@ -629,3 +631,5 @@ def test_the_task_carries_the_answer_into_the_email(monkeypatch):
     assert "We already have this one" in sent["text"]
     # The canned closing line it replaced must not also be there.
     assert "Open the app and search for it to hear what we made." not in sent["text"]
+    # The attached loop reaches the button, so the email opens it in the app.
+    assert "/loops/3f6c2b1e-0000-4000-8000-000000000001" in sent["html"]

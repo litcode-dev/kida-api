@@ -57,7 +57,7 @@ from app.schemas.loop_request import (
 )
 from app.models.loop_request import LoopRequest
 from app.models.user import outranks, User, UserRole
-from app.models.loop import Genre, TempoFeel
+from app.models.loop import Genre, Loop, TempoFeel
 from app.models.drone_pad import MusicalKey
 from app.exceptions import NotFoundError, AppError, ForbiddenError, parse_model
 from redis.asyncio import Redis
@@ -2080,13 +2080,21 @@ async def list_loop_requests(
         "that someone asked for it last week. It replaces the standard closing "
         "line of the email and stays visible on the request afterwards. Leave "
         "it out to keep the text already there; send it as `null` to clear it. "
-        "Changing only the wording saves it without notifying anyone again."
+        "Changing only the wording saves it without notifying anyone again.\n\n"
+        "`loop_id` optionally attaches the catalogue loop that fulfilled a "
+        "`loop` request, so the app can open its detail page from the request "
+        "and from the notification (the in-app and push data carry `loop_id`). "
+        "It is accepted only with `status: \"fulfilled\"`. Like "
+        "`admin_response`, leaving it out keeps the loop already attached and "
+        "`null` detaches it; attaching one to a request that is already "
+        "fulfilled updates the stored notice without notifying again. Moving "
+        "the request to any other status detaches the loop."
     ),
     responses={
         401: {"description": "Missing or invalid token"},
         403: {"description": "Admin role required"},
         404: {"description": "Loop request not found"},
-        422: {"description": "Unknown status"},
+        422: {"description": "Unknown status, unknown loop, or a loop sent with a status other than fulfilled"},
     },
 )
 @limiter.limit("60/minute")
@@ -2113,11 +2121,30 @@ async def update_loop_request_status(
         and body.admin_response != loop_request.admin_response
     )
 
+    # The loop that fulfilled it: same absent/null rule as admin_response.
+    if body.loop_id is not None:
+        if body.status != "fulfilled":
+            raise AppError("A loop can only be attached when marking the request fulfilled", 422)
+        if loop_request.request_type != "loop":
+            raise AppError("Only a loop request can have a loop attached", 422)
+        if body.loop_id != loop_request.loop_id and await db.get(Loop, body.loop_id) is None:
+            raise AppError("Loop not found", 422)
+    if "loop_id" in body.model_fields_set:
+        new_loop_id = body.loop_id
+    elif body.status != "fulfilled":
+        # A request that is no longer fulfilled is not answered by a loop.
+        new_loop_id = None
+    else:
+        new_loop_id = loop_request.loop_id
+    relinked = new_loop_id != loop_request.loop_id
+
     if moved:
         loop_request.status = body.status
         loop_request.status_changed_at = datetime.now(timezone.utc)
     if rewritten:
         loop_request.admin_response = body.admin_response
+    if relinked:
+        loop_request.loop_id = new_loop_id
 
     # Notices follow the move, not the wording: an admin fixing a typo on a
     # request they already answered does not send it again. The in-app row is
@@ -2130,9 +2157,20 @@ async def update_loop_request_status(
             title, text, data,
         )
 
-    if moved or rewritten:
+    # Notices already stored for this request follow the link, so tapping an
+    # older "fulfilled" notice opens the loop attached since.
+    relinked_notices = 0
+    if relinked:
+        relinked_notices = await notification_service.relink_loop_request_notices(
+            db, loop_request
+        )
+
+    if moved or rewritten or relinked:
         await db.commit()
         await db.refresh(loop_request)
+
+    if relinked_notices and notification is None:
+        await notification_service.announce_changed(loop_request.user_id)
 
     # Only a move changes how many requests are waiting; a reworded response
     # leaves the badge where it was.

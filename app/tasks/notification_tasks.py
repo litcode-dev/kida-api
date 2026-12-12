@@ -388,6 +388,7 @@ def send_loop_request_status_email(loop_request_id: str):
                 artist_name=loop_request.artist_name,
                 song_title=loop_request.song_title,
                 admin_response=loop_request.admin_response,
+                loop_id=str(loop_request.loop_id) if loop_request.loop_id else None,
             )
             log.info(
                 "loop_request_status_email.sending",

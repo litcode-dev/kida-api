@@ -33,6 +33,25 @@ The `data` on the notification and on the push payload is
 `{type: "loop_request_status", loop_request_id, status, request_type}`; the
 push adds `notification_id` so a tap can mark it read.
 
+A `fulfilled` notice also carries `loop_id` when the admin attached the loop
+that answers the request (`PATCH /api/v1/admin/loop-requests/{id}` with
+`{"status": "fulfilled", "loop_id": "..."}`). The app opens that loop's detail
+page (`GET /api/v1/loops/{loop_id}`) on tap; without `loop_id`, open the
+request as before. The same `loop_id` is on each item of
+`GET /api/v1/loop-requests`. Attaching or changing the loop after the request
+is already fulfilled updates the stored in-app notice but sends no new push.
+
+The fulfilled **email** button follows the same link. With a loop attached it
+reads "Open the loop" and points at `{APP_DEEP_LINK_URL}/loops/{loop_id}`
+(e.g. `https://kida.litcode.com.ng/loops/3f6c…`); without one it stays
+"Open Kida" and points at `APP_DEEP_LINK_URL` itself. It is an https URL on
+purpose. On a phone with the app installed, iOS (Universal Links) and Android
+(App Links) open it in the app, once the domain serves
+`/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json`
+covering `/loops/*`. Everywhere else, including desktop, it opens the website at
+that path, which should try the desktop app's `kida://loops/{loop_id}` scheme and
+otherwise offer the download.
+
 ## When a requester deletes a request
 
 `DELETE /api/v1/loop-requests/{id}` (the requester's own, any status) also

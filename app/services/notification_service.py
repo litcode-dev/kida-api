@@ -104,6 +104,34 @@ async def remove_for_loop_request(
     return result.rowcount
 
 
+async def relink_loop_request_notices(db: AsyncSession, loop_request) -> int:
+    """Stage the request's current ``loop_id`` onto its stored "fulfilled" notices.
+
+    An admin may attach the loop after the request was already marked
+    fulfilled; without this the notice the requester taps would still open
+    nothing. Push and email already sent stay as they were. Call
+    ``announce_changed`` after commit if this changed anything.
+    """
+    rows = await db.scalars(
+        select(Notification).where(
+            Notification.user_id == loop_request.user_id,
+            Notification.type == TYPE_LOOP_REQUEST_STATUS,
+            Notification.data["loop_request_id"].astext == str(loop_request.id),
+            Notification.data["status"].astext == "fulfilled",
+        )
+    )
+    changed = 0
+    for notification in rows.all():
+        data = {k: v for k, v in (notification.data or {}).items() if k != "loop_id"}
+        if loop_request.loop_id is not None:
+            data["loop_id"] = str(loop_request.loop_id)
+        if data != notification.data:
+            # A fresh dict, so the JSONB column is seen as changed.
+            notification.data = data
+            changed += 1
+    return changed
+
+
 async def announce_changed(user_id: uuid.UUID) -> None:
     """The user's list or unread count changed without a new notification."""
     await _publish(user_id, {"kind": _KIND_CHANGED})
@@ -218,4 +246,7 @@ def loop_request_status_notice(loop_request) -> tuple[str, str, dict] | None:
         "status": loop_request.status,
         "request_type": loop_request.request_type,
     }
+    if loop_request.loop_id is not None:
+        # Lets the app open the loop's detail page straight from the notice.
+        data["loop_id"] = str(loop_request.loop_id)
     return title, body, data

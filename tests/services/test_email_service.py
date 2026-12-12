@@ -364,6 +364,55 @@ def test_the_fulfilled_cta_uses_the_configured_app_link(monkeypatch):
     assert "https://kida.litcode.com.ng/app/requests" in txt
 
 
+def test_a_fulfilled_request_with_a_loop_links_straight_to_it(monkeypatch):
+    """Still https, so the OS opens the loop in the app when it is installed."""
+    from app.config import get_settings
+
+    loop_id = "3f6c2b1e-0000-4000-8000-000000000001"
+    monkeypatch.setenv("APP_DEEP_LINK_URL", "https://kida.litcode.com.ng/")
+    get_settings.cache_clear()
+    try:
+        fields = _status_fields(status="fulfilled", loop_id=loop_id)
+        html = loop_request_status_html(**fields)
+        txt = loop_request_status_text(**fields)
+    finally:
+        get_settings.cache_clear()
+
+    link = f"https://kida.litcode.com.ng/loops/{loop_id}"
+    assert f'href="{link}"' in html
+    assert link in txt
+    assert "Open the loop" in html
+    # Nothing left to search for once the button opens the loop itself.
+    assert "search for it" not in html
+    assert "search for it" not in txt
+
+
+def test_a_fulfilled_request_without_a_loop_keeps_the_plain_app_link(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("APP_DEEP_LINK_URL", "https://kida.litcode.com.ng")
+    get_settings.cache_clear()
+    try:
+        html = loop_request_status_html(**_status_fields(status="fulfilled"))
+    finally:
+        get_settings.cache_clear()
+
+    assert 'href="https://kida.litcode.com.ng"' in html
+    assert "/loops/" not in html
+    assert "Open Kida" in html
+
+
+def test_an_admin_answer_still_gets_the_loop_button():
+    html = loop_request_status_html(**_status_fields(
+        status="fulfilled",
+        admin_response="Made this one with a slower groove.",
+        loop_id="3f6c2b1e-0000-4000-8000-000000000001",
+    ))
+
+    assert "Made this one with a slower groove." in html
+    assert "/loops/3f6c2b1e-0000-4000-8000-000000000001" in html
+
+
 def test_the_app_link_stays_an_https_url(monkeypatch):
     """A kida:// scheme would be a dead button for anyone without the app, and
     some mail clients strip it outright."""

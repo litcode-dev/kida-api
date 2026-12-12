@@ -68,6 +68,9 @@ class LoopRequestResponse(BaseModel):
     notes: str | None
     status: LoopRequestStatus
     admin_response: str | None
+    # The loop that fulfilled the request — open GET /loops/{loop_id} with it.
+    # Null unless an admin attached one when marking the request fulfilled.
+    loop_id: uuid.UUID | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -93,10 +96,14 @@ class LoopRequestStatusUpdate(BaseModel):
     carries; sent as null or an empty string it clears the old text. The router
     reads ``model_fields_set`` to tell those two apart, which is why there is no
     sentinel default here.
+
+    ``loop_id`` follows the same rule: the catalogue loop that fulfilled the
+    request, accepted only with ``status: "fulfilled"`` on a loop request.
     """
 
     status: LoopRequestStatus
     admin_response: str | None = Field(default=None, max_length=1_000)
+    loop_id: uuid.UUID | None = None
 
     @field_validator("admin_response", mode="before")
     @classmethod

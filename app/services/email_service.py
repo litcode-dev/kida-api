@@ -1209,6 +1209,18 @@ _LOOP_REQUEST_STATUS_COPY = {
 }
 
 
+def _status_copy(status: str, loop_id: str | None) -> dict:
+    """The copy for a status, adjusted when the email can link straight to the loop."""
+    copy = _LOOP_REQUEST_STATUS_COPY[status]
+    if status == "fulfilled" and loop_id:
+        copy = {
+            **copy,
+            "body": "Tap below to open it in Kida and hear what we made.",
+            "cta": "Open the loop",
+        }
+    return copy
+
+
 def _app_link() -> str:
     """Where a CTA sends someone who should end up in the app.
 
@@ -1222,6 +1234,23 @@ def _app_link() -> str:
     return get_settings().app_deep_link_url or _site_url()
 
 
+def _loop_app_link(loop_id: str | None) -> str:
+    """The app link for one loop: ``<app link>/loops/<id>``, or the bare app
+    link when there is no loop to point at.
+
+    Still an https:// URL, so with the app installed the OS opens the loop's
+    detail page directly (Universal Link / App Link), and without it the
+    browser lands on the same path on the site, which can hand off to the
+    desktop app or offer the download.
+    """
+    base = _app_link()
+    if not loop_id:
+        return base
+    from urllib.parse import quote
+
+    return f"{base.rstrip('/')}/loops/{quote(str(loop_id), safe='')}"
+
+
 def loop_request_status_html(
     full_name: str,
     status: str,
@@ -1229,6 +1258,7 @@ def loop_request_status_html(
     artist_name: str,
     song_title: str,
     admin_response: str | None = None,
+    loop_id: str | None = None,
 ) -> str:
     """Tell the requester their loop or stems request moved.
 
@@ -1236,12 +1266,16 @@ def loop_request_status_html(
     one — it exists for what the stock copy cannot say, so leaving both in
     would have the mail answer the same question twice.
 
+    ``loop_id`` is the loop an admin attached when fulfilling it: the button
+    then opens that loop rather than the app's home screen, and the stock
+    closing line stops telling the reader to go and search for it.
+
     Raises KeyError for a status nobody is emailed about, so a caller that
     forgets to filter fails loudly rather than sending a blank notice.
     """
     from html import escape
 
-    copy = _LOOP_REQUEST_STATUS_COPY[status]
+    copy = _status_copy(status, loop_id)
     what = "stems" if request_type == "stems" else "loop"
     year = datetime.now(timezone.utc).year
     name = escape(full_name)
@@ -1259,7 +1293,7 @@ def loop_request_status_html(
     cta = ""
     if copy["cta"]:
         cta = (
-            f'<a href="{escape(_app_link(), quote=True)}" '
+            f'<a href="{escape(_loop_app_link(loop_id), quote=True)}" '
             'style="display:inline-block;margin-top:4px;padding:14px 28px;'
             'background:#0a0a0a;color:#fff;font-size:14px;font-weight:700;'
             'text-decoration:none;border-radius:4px;letter-spacing:0.02em;">'
@@ -1328,8 +1362,9 @@ def loop_request_status_text(
     artist_name: str,
     song_title: str,
     admin_response: str | None = None,
+    loop_id: str | None = None,
 ) -> str:
-    copy = _LOOP_REQUEST_STATUS_COPY[status]
+    copy = _status_copy(status, loop_id)
     what = "stems" if request_type == "stems" else "loop"
     body = (
         f"Hi {full_name},\n\n"
@@ -1339,7 +1374,7 @@ def loop_request_status_text(
         f"{admin_response or copy['body']}\n"
     )
     if copy["cta"]:
-        body += f"\n{copy['cta']}: {_app_link()}\n"
+        body += f"\n{copy['cta']}: {_loop_app_link(loop_id)}\n"
     return body + _text_footer()
 
 
