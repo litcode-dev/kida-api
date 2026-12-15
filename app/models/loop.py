@@ -56,6 +56,8 @@ class Genre(str, enum.Enum):
     blues = "Blues"
     country = "Country"
     salsa = "Salsa"
+    edm = "EDM"
+    neo_soul = "Neo-soul"
 
     @classmethod
     def matching(cls, query: str) -> list["Genre"]:

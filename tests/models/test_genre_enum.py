@@ -25,6 +25,8 @@ def test_wire_values_are_stable():
     assert Genre("Kompa") is Genre.kompa
     assert Genre("Fuji") is Genre.fuji
     assert Genre("Salsa") is Genre.salsa
+    assert Genre("EDM") is Genre.edm
+    assert Genre("Neo-soul") is Genre.neo_soul
     # Highlife and Highlife Gospel are separate genres, not one with a suffix.
     assert Genre("Highlife") is Genre.highlife
     assert Genre("Highlife Gospel") is Genre.highlife_gospel
@@ -55,21 +57,37 @@ async def test_a_new_genre_round_trips_through_the_database(db_session):
     db_session.add(user)
     await db_session.flush()
 
-    loop = Loop(
+    loop_edm = Loop(
         id=uuid.uuid4(),
-        title="Salsa Run",
-        slug=f"salsa-run-{uuid.uuid4().hex[:8]}",
-        genre=Genre.salsa,
-        bpm=140,
+        title="EDM Drop",
+        slug=f"edm-drop-{uuid.uuid4().hex[:8]}",
+        genre=Genre.edm,
+        bpm=128,
         duration=30,
         tempo_feel=TempoFeel.fast,
         tags=[],
         price=Decimal("10.00"),
         created_by=user.id,
     )
-    db_session.add(loop)
+    loop_neo_soul = Loop(
+        id=uuid.uuid4(),
+        title="Neo-soul Chords",
+        slug=f"neo-soul-chords-{uuid.uuid4().hex[:8]}",
+        genre=Genre.neo_soul,
+        bpm=85,
+        duration=30,
+        tempo_feel=TempoFeel.slow,
+        tags=[],
+        price=Decimal("10.00"),
+        created_by=user.id,
+    )
+    db_session.add_all([loop_edm, loop_neo_soul])
     await db_session.commit()
 
-    stored = await db_session.get(Loop, loop.id)
-    assert stored.genre is Genre.salsa
-    assert stored.genre.value == "Salsa"
+    stored_edm = await db_session.get(Loop, loop_edm.id)
+    assert stored_edm.genre is Genre.edm
+    assert stored_edm.genre.value == "EDM"
+
+    stored_neo_soul = await db_session.get(Loop, loop_neo_soul.id)
+    assert stored_neo_soul.genre is Genre.neo_soul
+    assert stored_neo_soul.genre.value == "Neo-soul"
