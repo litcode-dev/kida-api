@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from decimal import Decimal
 from app.database import get_db
-from app.middleware.auth_middleware import require_admin, get_redis
+from app.middleware.auth_middleware import require_admin, require_super_admin, get_redis
 from app.middleware.rate_limit import limiter
 from app.schemas.user import AdminUserCreate, UserResponse, SuspendRequest
 from app.schemas.common import success
@@ -55,6 +55,7 @@ from app.schemas.loop_request import (
     LoopRequestStatusUpdate,
     LoopRequestType,
 )
+from app.models.admin_audit_log import AdminAction
 from app.models.loop_request import LoopRequest
 from app.models.user import ADMIN_ROLES, outranks, User, UserRole
 from app.models.loop import Genre, Loop, TempoFeel
@@ -62,7 +63,7 @@ from app.models.drone_pad import MusicalKey
 from app.exceptions import NotFoundError, AppError, ForbiddenError, parse_model
 from redis.asyncio import Redis
 from app.services import (
-    auth_service, broadcast_service, loop_service, drone_service, drum_kit_service, cache_service,
+    admin_audit_service, auth_service, broadcast_service, loop_service, drone_service, drum_kit_service, cache_service,
     loop_request_notifications, notification_service, upload_presign_service, mcp_key_service,
 )
 from app.services.admin_analytics_service import get_platform_analytics
@@ -183,7 +184,7 @@ async def create_mcp_key(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    row, raw_key = await mcp_key_service.create_key(db, body, admin.id)
+    row, raw_key = await mcp_key_service.create_key(db, body, admin)
     log.info("admin.mcp_key_created", admin_id=str(admin.id), key_id=str(row.id), name=row.name)
     return success(
         _dump_mcp_key_secret(row, raw_key),
@@ -228,7 +229,7 @@ async def update_mcp_key(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    row = await mcp_key_service.update_key(db, key_id, body)
+    row = await mcp_key_service.update_key(db, key_id, body, admin)
     return success(_dump_mcp_key(row), "MCP access key updated")
 
 
@@ -251,7 +252,7 @@ async def revoke_mcp_key(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    row = await mcp_key_service.revoke_key(db, key_id)
+    row = await mcp_key_service.revoke_key(db, key_id, admin)
     log.info("admin.mcp_key_revoked", admin_id=str(admin.id), key_id=str(row.id))
     return success(_dump_mcp_key(row), "MCP access key revoked")
 
@@ -276,7 +277,7 @@ async def rotate_mcp_key(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    row, raw_key = await mcp_key_service.rotate_key(db, key_id)
+    row, raw_key = await mcp_key_service.rotate_key(db, key_id, admin)
     log.info("admin.mcp_key_rotated", admin_id=str(admin.id), key_id=str(row.id))
     return success(
         _dump_mcp_key_secret(row, raw_key),
@@ -300,7 +301,7 @@ async def delete_mcp_key(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    await mcp_key_service.delete_key(db, key_id)
+    await mcp_key_service.delete_key(db, key_id, admin)
     log.info("admin.mcp_key_deleted", admin_id=str(admin.id), key_id=str(key_id))
     return success(message="MCP access key deleted")
 
@@ -1035,7 +1036,7 @@ async def create_user(
     if not outranks(admin.role, body.role):
         raise ForbiddenError("Cannot grant a role at or above your own")
     user = await auth_service.create_invited_user(
-        db, body.email, body.full_name, body.role
+        db, body.email, body.full_name, body.role, created_by=admin
     )
     log.info(
         "admin.user_created",
@@ -1146,6 +1147,11 @@ async def change_user_role(
         raise ForbiddenError("Cannot change the role of an account at or above your own")
     if not outranks(admin.role, role):
         raise ForbiddenError("Cannot grant a role at or above your own")
+    if user.role != role:
+        admin_audit_service.record(
+            db, admin, AdminAction.user_role_changed, target=user,
+            **{"from": user.role.value, "to": role.value},
+        )
     user.role = role
     await db.commit()
     await db.refresh(user)
@@ -1170,6 +1176,10 @@ async def toggle_user_ai(
     user = await db.get(User, user_id)
     if not user:
         raise NotFoundError("User not found")
+    if user.ai_enabled != enabled:
+        admin_audit_service.record(
+            db, admin, AdminAction.user_ai_access_changed, target=user, enabled=enabled
+        )
     user.ai_enabled = enabled
     await db.commit()
     return success(
@@ -1197,6 +1207,9 @@ async def suspend_user(
         raise ForbiddenError("Cannot suspend an account at or above your own role")
     user.is_suspended = True
     user.suspension_reason = body.reason
+    admin_audit_service.record(
+        db, admin, AdminAction.user_suspended, target=user, reason=body.reason
+    )
     await db.commit()
     await db.refresh(user)
     await redis.set(f"suspended:{user_id}", body.reason)
@@ -1222,6 +1235,8 @@ async def unsuspend_user(
     user = await db.get(User, user_id)
     if not user:
         raise NotFoundError("User not found")
+    if user.is_suspended:
+        admin_audit_service.record(db, admin, AdminAction.user_unsuspended, target=user)
     user.is_suspended = False
     user.suspension_reason = None
     await db.commit()
@@ -1270,9 +1285,45 @@ async def delete_user(
         raise ForbiddenError("Cannot delete an account at or above your own role")
 
     email = user.email
+    admin_audit_service.record(
+        db, admin, AdminAction.user_deleted, target=user, role=user.role.value
+    )
     await auth_service.delete_user(db, user, redis, None, actor="admin")
     log.info("admin.user_deleted", admin_id=str(admin.id), user_id=str(user_id), email=email)
     return success(message="User deleted")
+
+
+# --- Audit log ---
+
+@router.get(
+    "/audit-logs",
+    summary="List admin actions",
+    description=(
+        "Who did what to which account or MCP key, newest first. Super admins "
+        "only.\n\n"
+        "`actor` and `target` are null once that account is deleted; "
+        "`target_deleted` tells that apart from an action with no target. "
+        "Filtering by the id of a deleted account still finds its history."
+    ),
+    responses={403: {"description": "Super admin role required"}},
+)
+@limiter.limit("60/minute")
+async def list_audit_logs(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    action: AdminAction | None = None,
+    actor_id: uuid.UUID | None = Query(None, description="The admin who acted"),
+    target_user_id: uuid.UUID | None = Query(None, description="The account acted on"),
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_super_admin),
+):
+    return success(
+        await admin_audit_service.list_logs(
+            db, page=page, page_size=page_size, action=action,
+            actor_id=actor_id, target_user_id=target_user_id,
+        )
+    )
 
 
 # --- Subscription administration ---
@@ -1333,12 +1384,19 @@ async def activate_user_subscription(
     user_id: uuid.UUID,
     body: AdminSubscriptionActivateRequest,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     from app.services import iap_subscription_service
     user = await db.get(User, user_id)
     if not user:
         raise NotFoundError("User not found")
+    # Committed by the service along with the change it describes.
+    admin_audit_service.record(
+        db, admin, AdminAction.user_subscription_activated, target=user,
+        plan=body.plan.value,
+        expires_at=body.expires_at.isoformat() if body.expires_at else None,
+        note=body.note,
+    )
     sub = await iap_subscription_service.admin_activate(
         db, user_id, body.plan, expires_at=body.expires_at, note=body.note
     )
@@ -1372,7 +1430,7 @@ async def deactivate_user_subscription(
     user_id: uuid.UUID,
     body: AdminSubscriptionDeactivateRequest | None = None,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     from app.services import iap_subscription_service, subscription_service
     user = await db.get(User, user_id)
@@ -1380,6 +1438,11 @@ async def deactivate_user_subscription(
         raise NotFoundError("User not found")
 
     note = body.note if body else None
+    # Committed by whichever service changes something first; dropped if the
+    # user had no subscription of either kind.
+    admin_audit_service.record(
+        db, admin, AdminAction.user_subscription_deactivated, target=user, note=note
+    )
     sub = await iap_subscription_service.admin_deactivate(db, user_id, note=note)
     web_sub = await subscription_service.expire_active_subscription(db, user_id)
 

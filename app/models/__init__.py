@@ -22,6 +22,7 @@ from app.models.deletion_audit import (  # noqa: F401
     AccountDeletionAudit, AccountDeletionPropagation, AccountDeletionReason,
     DeletionActor, PropagationStatus,
 )
+from app.models.admin_audit_log import AdminAction, AdminAuditLog  # noqa: F401
 from app.models.digest_run import DigestRun, DigestRunStatus  # noqa: F401
 from app.models.loop_request import LoopRequest  # noqa: F401
 from app.models.notification import Notification  # noqa: F401

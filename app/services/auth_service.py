@@ -13,7 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from app.config import get_settings
 from app.models.user import User, UserRole
 from app.models.newsletter import NewsletterSubscriber
-from app.services import newsletter_service
+from app.models.admin_audit_log import AdminAction
+from app.services import admin_audit_service, newsletter_service
 from app.exceptions import UnauthorizedError, ConflictError, EmailNotVerifiedError, AppError
 
 settings = get_settings()
@@ -191,7 +192,7 @@ async def register_user(
 
 
 async def create_invited_user(
-    db: AsyncSession, email: str, full_name: str, role: UserRole
+    db: AsyncSession, email: str, full_name: str, role: UserRole, created_by: User
 ) -> User:
     """Create an account on someone's behalf, with no password.
 
@@ -214,6 +215,11 @@ async def create_invited_user(
     )
     db.add(user)
     try:
+        # The audit row points at the new account, so that has to exist first.
+        await db.flush()
+        admin_audit_service.record(
+            db, created_by, AdminAction.user_created, target=user, role=role.value
+        )
         await db.commit()
     except IntegrityError:
         # Someone registered the address between the check and the insert.
@@ -920,6 +926,8 @@ async def delete_user(
         onesignal_subscription_id=onesignal_subscription_id,
         onesignal_external_id=str(uid),
     )
+
+    await admin_audit_service.forget_target(db, uid)
 
     await db.execute(delete(User).where(User.id == uid))
     await db.commit()

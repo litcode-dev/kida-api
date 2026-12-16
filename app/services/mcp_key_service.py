@@ -9,8 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.exceptions import ConflictError, NotFoundError, UnauthorizedError
+from app.models.admin_audit_log import AdminAction
 from app.models.mcp_access_key import McpAccessKey
+from app.models.user import User
 from app.schemas.mcp_key import McpKeyCreate, McpKeyUpdate
+from app.services import admin_audit_service
 
 KEY_PREFIX_TAG = "kida_mcp_"
 DISPLAY_PREFIX_LEN = 17  # e.g. "kida_mcp_a1b2c3d4"
@@ -40,8 +43,12 @@ def build_mcp_connection_info(raw_key: str) -> tuple[str, dict]:
     return mcp_url, mcp_config
 
 
+def _audit(db: AsyncSession, admin: User, action: AdminAction, row: McpAccessKey) -> None:
+    admin_audit_service.record(db, admin, action, key_id=str(row.id), name=row.name)
+
+
 async def create_key(
-    db: AsyncSession, data: McpKeyCreate, admin_id: uuid.UUID
+    db: AsyncSession, data: McpKeyCreate, admin: User
 ) -> tuple[McpAccessKey, str]:
     raw_key, prefix, digest = _generate_raw_key()
     expires_at = (
@@ -50,15 +57,17 @@ async def create_key(
         else None
     )
     row = McpAccessKey(
+        id=uuid.uuid4(),
         name=data.name,
         description=data.description,
         key_prefix=prefix,
         key_hash=digest,
         is_active=True,
         expires_at=expires_at,
-        created_by=admin_id,
+        created_by=admin.id,
     )
     db.add(row)
+    _audit(db, admin, AdminAction.mcp_key_created, row)
     await db.commit()
     await db.refresh(row)
     return row, raw_key
@@ -96,7 +105,7 @@ async def get_key(db: AsyncSession, key_id: uuid.UUID) -> McpAccessKey:
 
 
 async def update_key(
-    db: AsyncSession, key_id: uuid.UUID, data: McpKeyUpdate
+    db: AsyncSession, key_id: uuid.UUID, data: McpKeyUpdate, admin: User
 ) -> McpAccessKey:
     row = await get_key(db, key_id)
     fields = data.model_fields_set
@@ -107,24 +116,28 @@ async def update_key(
     if "expires_at" in fields:
         row.expires_at = data.expires_at
     row.updated_at = datetime.now(timezone.utc)
+    _audit(db, admin, AdminAction.mcp_key_updated, row)
     await db.commit()
     await db.refresh(row)
     return row
 
 
-async def revoke_key(db: AsyncSession, key_id: uuid.UUID) -> McpAccessKey:
+async def revoke_key(db: AsyncSession, key_id: uuid.UUID, admin: User) -> McpAccessKey:
     row = await get_key(db, key_id)
     if row.is_active:
         now = datetime.now(timezone.utc)
         row.is_active = False
         row.revoked_at = now
         row.updated_at = now
+        _audit(db, admin, AdminAction.mcp_key_revoked, row)
         await db.commit()
         await db.refresh(row)
     return row
 
 
-async def rotate_key(db: AsyncSession, key_id: uuid.UUID) -> tuple[McpAccessKey, str]:
+async def rotate_key(
+    db: AsyncSession, key_id: uuid.UUID, admin: User
+) -> tuple[McpAccessKey, str]:
     row = await get_key(db, key_id)
     if not row.is_active or row.revoked_at is not None:
         raise ConflictError("Revoked MCP access keys cannot be rotated; generate a new key instead")
@@ -132,13 +145,15 @@ async def rotate_key(db: AsyncSession, key_id: uuid.UUID) -> tuple[McpAccessKey,
     row.key_prefix = prefix
     row.key_hash = digest
     row.updated_at = datetime.now(timezone.utc)
+    _audit(db, admin, AdminAction.mcp_key_rotated, row)
     await db.commit()
     await db.refresh(row)
     return row, raw_key
 
 
-async def delete_key(db: AsyncSession, key_id: uuid.UUID) -> None:
+async def delete_key(db: AsyncSession, key_id: uuid.UUID, admin: User) -> None:
     row = await get_key(db, key_id)
+    _audit(db, admin, AdminAction.mcp_key_deleted, row)
     await db.delete(row)
     await db.commit()
 
