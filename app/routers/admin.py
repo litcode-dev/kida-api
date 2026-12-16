@@ -56,7 +56,7 @@ from app.schemas.loop_request import (
     LoopRequestType,
 )
 from app.models.loop_request import LoopRequest
-from app.models.user import outranks, User, UserRole
+from app.models.user import ADMIN_ROLES, outranks, User, UserRole
 from app.models.loop import Genre, Loop, TempoFeel
 from app.models.drone_pad import MusicalKey
 from app.exceptions import NotFoundError, AppError, ForbiddenError, parse_model
@@ -958,6 +958,36 @@ router.include_router(build_stem_pack_router(require_admin, enforce_ownership=Fa
 
 # --- User management endpoints (admin only) ---
 
+async def _list_users_page(
+    db: AsyncSession,
+    *,
+    page: int,
+    page_size: int,
+    search: str | None,
+    roles: tuple[UserRole, ...] | None = None,
+) -> dict:
+    """One page of accounts, newest first, optionally held to some roles."""
+    query = select(User)
+    if roles:
+        query = query.where(User.role.in_(roles))
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        query = query.where(or_(User.full_name.ilike(like), User.email.ilike(like)))
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    users = await db.scalars(
+        query
+        .order_by(User.created_at.desc(), User.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": [UserResponse.model_validate(u).model_dump() for u in users.all()],
+    }
+
+
 @router.get("/users")
 @limiter.limit("60/minute")
 async def list_users(
@@ -970,24 +1000,64 @@ async def list_users(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    offset = (page - 1) * page_size
-    query = select(User)
-    if search and search.strip():
-        like = f"%{search.strip()}%"
-        query = query.where(or_(User.full_name.ilike(like), User.email.ilike(like)))
-    total = await db.scalar(select(func.count()).select_from(query.subquery()))
-    users = await db.scalars(
-        query
-        .order_by(User.created_at.desc(), User.id.desc())
-        .offset(offset)
-        .limit(page_size)
+    return success(
+        await _list_users_page(db, page=page, page_size=page_size, search=search)
     )
-    return success({
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "items": [UserResponse.model_validate(u).model_dump() for u in users.all()],
-    })
+
+
+@router.get(
+    "/admins",
+    summary="List admins",
+    description=(
+        "Accounts holding `admin` or `super_admin`, newest first. Each item's "
+        "`role` says which. Suspended accounts are included."
+    ),
+    responses={403: {"description": "Admin role required"}},
+)
+@limiter.limit("60/minute")
+async def list_admins(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    search: str | None = Query(
+        None, description="Case-insensitive match on the admin's name or email"
+    ),
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    return success(
+        await _list_users_page(
+            db, page=page, page_size=page_size, search=search, roles=ADMIN_ROLES
+        )
+    )
+
+
+@router.get(
+    "/producers",
+    summary="List producers",
+    description=(
+        "Accounts holding the `producer` role, newest first. Admins can upload "
+        "content too but are not listed here. Suspended accounts are included."
+    ),
+    responses={403: {"description": "Admin role required"}},
+)
+@limiter.limit("60/minute")
+async def list_producers(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    search: str | None = Query(
+        None, description="Case-insensitive match on the producer's name or email"
+    ),
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    return success(
+        await _list_users_page(
+            db, page=page, page_size=page_size, search=search,
+            roles=(UserRole.producer,),
+        )
+    )
 
 
 @router.put(

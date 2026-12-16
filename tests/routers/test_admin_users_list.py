@@ -96,3 +96,98 @@ async def test_blank_search_lists_everyone(client, db_session):
 
     assert resp.status_code == 200
     assert resp.json()["data"]["total"] == 3
+
+
+@pytest.mark.asyncio
+async def test_admins_lists_both_admin_roles_only(client, db_session):
+    admin = await _create_user(db_session, role=UserRole.admin)
+    super_admin = await _create_user(db_session, role=UserRole.super_admin)
+    await _create_user(db_session, role=UserRole.producer)
+    await _create_user(db_session)
+
+    resp = await client.get("/api/v1/admin/admins", headers=_headers(admin))
+
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["total"] == 2
+    assert {(i["id"], i["role"]) for i in data["items"]} == {
+        (str(admin.id), "admin"),
+        (str(super_admin.id), "super_admin"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_producers_lists_producers_only(client, db_session):
+    admin = await _create_user(db_session, role=UserRole.admin)
+    producer = await _create_user(db_session, role=UserRole.producer)
+    await _create_user(db_session, role=UserRole.super_admin)
+    await _create_user(db_session)
+
+    resp = await client.get("/api/v1/admin/producers", headers=_headers(admin))
+
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["total"] == 1
+    assert [i["id"] for i in data["items"]] == [str(producer.id)]
+
+
+@pytest.mark.asyncio
+async def test_role_list_search_stays_within_the_role(client, db_session):
+    admin = await _create_user(db_session, role=UserRole.admin)
+    match = await _create_user(db_session, role=UserRole.producer)
+    match.full_name = "Ada Lovelace"
+    await _create_user(db_session, role=UserRole.producer)  # right role, wrong name
+    other_role = await _create_user(db_session)
+    other_role.email = "lovelace.fan@example.com"
+    await db_session.commit()
+
+    resp = await client.get(
+        "/api/v1/admin/producers?search=lovelace", headers=_headers(admin)
+    )
+
+    assert resp.status_code == 200
+    assert [i["id"] for i in resp.json()["data"]["items"]] == [str(match.id)]
+
+
+@pytest.mark.asyncio
+async def test_role_list_is_paginated_newest_first(client, db_session):
+    admin = await _create_user(db_session, role=UserRole.admin)
+    base = datetime.now(timezone.utc) - timedelta(days=3)
+    producers = [
+        await _create_user(
+            db_session, role=UserRole.producer, created_at=base + timedelta(days=i)
+        )
+        for i in range(3)
+    ]
+
+    seen = []
+    for page in (1, 2):
+        resp = await client.get(
+            f"/api/v1/admin/producers?page={page}&page_size=2", headers=_headers(admin)
+        )
+        assert resp.json()["data"]["total"] == 3
+        seen += [i["id"] for i in resp.json()["data"]["items"]]
+
+    assert seen == [str(p.id) for p in reversed(producers)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["admins", "producers"])
+@pytest.mark.parametrize("role", [UserRole.user, UserRole.producer])
+async def test_role_lists_require_an_admin(client, db_session, path, role):
+    caller = await _create_user(db_session, role=role)
+
+    resp = await client.get(f"/api/v1/admin/{path}", headers=_headers(caller))
+
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["admins", "producers"])
+@pytest.mark.parametrize("params", ["page=0", "page_size=0", "page_size=101"])
+async def test_role_lists_reject_out_of_range_paging(client, db_session, path, params):
+    admin = await _create_user(db_session, role=UserRole.admin)
+
+    resp = await client.get(f"/api/v1/admin/{path}?{params}", headers=_headers(admin))
+
+    assert resp.status_code == 422
