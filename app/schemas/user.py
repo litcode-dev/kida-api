@@ -39,6 +39,27 @@ class UserRegister(BaseModel):
         return _check_password_strength(v)
 
 
+class AdminUserCreate(BaseModel):
+    """An account added by an admin. No password: the person sets their own."""
+
+    email: EmailStr
+    full_name: str = Field(min_length=1, max_length=255)
+    role: UserRole = UserRole.user
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def strip_name(cls, v):
+        return v.strip() if isinstance(v, str) else v
+
+    @field_validator("email")
+    @classmethod
+    def email_can_receive_mail(cls, v: str) -> str:
+        # The invitation is the person's only way to learn the account exists.
+        if is_undeliverable_domain(v):
+            raise ValueError("Use an email address that can receive mail")
+        return v.lower()
+
+
 class UserLogin(BaseModel):
     email: EmailStr
     password: str

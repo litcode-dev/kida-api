@@ -37,6 +37,35 @@ def send_registration_email(user_id: str):
 
 
 @celery_app.task
+def send_account_invitation_email(user_id: str):
+    """Tell someone an admin added them, and how to sign in the first time."""
+    log.info("account_invitation_email.task_started", user_id=user_id)
+
+    async def _run():
+        from app.database import AsyncSessionLocal
+        from app.models.user import User
+        from app.services.email_service import (
+            send_email, account_invitation_html, account_invitation_text,
+        )
+        import uuid
+
+        async with AsyncSessionLocal() as db:
+            user = await db.get(User, uuid.UUID(user_id))
+            if not user:
+                log.warning("account_invitation_email.user_not_found", user_id=user_id)
+                return
+            await send_email(
+                to=user.email,
+                subject="Your Kida account is ready",
+                html=account_invitation_html(user.full_name, user.email),
+                text=account_invitation_text(user.full_name, user.email),
+            )
+            log.info("account_invitation_email.done", user_id=user_id)
+
+    asyncio.run(_run())
+
+
+@celery_app.task
 def send_verification_email(user_id: str, code: str, ttl_minutes: int):
     log.info("verification_email.task_started", user_id=user_id)
 

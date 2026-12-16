@@ -190,6 +190,39 @@ async def register_user(
     return user, code
 
 
+async def create_invited_user(
+    db: AsyncSession, email: str, full_name: str, role: UserRole
+) -> User:
+    """Create an account on someone's behalf, with no password.
+
+    They set one through the password-reset flow, which also proves the inbox
+    and verifies the account; signing in with Google or Apple at the same
+    address does both too. Having no password is also what keeps the account
+    out of :func:`purge_unverified_accounts` while it waits.
+    """
+    existing = await db.scalar(
+        select(User.id).where(func.lower(User.email) == email.lower()).limit(1)
+    )
+    if existing:
+        raise ConflictError("Email already registered")
+    user = User(
+        email=email,
+        password_hash=None,
+        full_name=full_name,
+        role=role,
+        is_verified=False,
+    )
+    db.add(user)
+    try:
+        await db.commit()
+    except IntegrityError:
+        # Someone registered the address between the check and the insert.
+        await db.rollback()
+        raise ConflictError("Email already registered")
+    await db.refresh(user)
+    return user
+
+
 async def purge_unverified_accounts(
     db: AsyncSession,
     older_than: timedelta,

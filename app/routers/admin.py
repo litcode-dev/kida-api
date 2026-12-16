@@ -7,7 +7,7 @@ from decimal import Decimal
 from app.database import get_db
 from app.middleware.auth_middleware import require_admin, get_redis
 from app.middleware.rate_limit import limiter
-from app.schemas.user import UserResponse, SuspendRequest
+from app.schemas.user import AdminUserCreate, UserResponse, SuspendRequest
 from app.schemas.common import success
 from app.schemas.loop import (
     LOOP_SORT_DESCRIPTION, LOOP_STATUSES, LoopAdminResponse, LoopCreate, LoopFilter, LoopOrder,
@@ -68,6 +68,7 @@ from app.services import (
 from app.services.admin_analytics_service import get_platform_analytics
 from app.tasks.notification_tasks import (
     NOTIFIED_LOOP_REQUEST_STATUSES,
+    send_account_invitation_email,
     send_broadcast_email,
     send_loop_request_status_email,
     send_notification_push,
@@ -1003,6 +1004,55 @@ async def list_users(
     return success(
         await _list_users_page(db, page=page, page_size=page_size, search=search)
     )
+
+
+@router.post(
+    "/users",
+    status_code=201,
+    summary="Add a user",
+    description=(
+        "Creates an account and emails the person an invitation. No password is "
+        "set: they choose their own through `/auth/forgot-password`, or sign in "
+        "with Google or Apple at the same address. Until then `is_verified` is "
+        "false.\n\n"
+        "The role must be below the caller's own: admins can add `user` and "
+        "`producer`, super admins can also add `admin`.\n\n"
+        "The account is kept even if the invitation could not be queued; "
+        "`message` says so when that happens."
+    ),
+    responses={
+        403: {"description": "Admin role required, or the role is at or above the caller's"},
+        409: {"description": "Email already registered"},
+    },
+)
+@limiter.limit("30/minute")
+async def create_user(
+    request: Request,
+    body: AdminUserCreate,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    if not outranks(admin.role, body.role):
+        raise ForbiddenError("Cannot grant a role at or above your own")
+    user = await auth_service.create_invited_user(
+        db, body.email, body.full_name, body.role
+    )
+    log.info(
+        "admin.user_created",
+        admin_id=str(admin.id), user_id=str(user.id), role=user.role.value,
+    )
+    message = "User added and invitation sent"
+    # The account is committed; a broker outage must not report a failure the
+    # admin would retry into a 409.
+    try:
+        await enqueue(send_account_invitation_email, str(user.id))
+    except Exception as exc:  # noqa: BLE001 - the account is already created
+        log.error(
+            "account_invitation_email.enqueue_failed",
+            user_id=str(user.id), error=str(exc),
+        )
+        message = "User added, but the invitation email could not be sent"
+    return success(UserResponse.model_validate(user).model_dump(), message)
 
 
 @router.get(

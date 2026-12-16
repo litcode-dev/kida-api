@@ -2381,6 +2381,46 @@ def _simple_notice_html(tag: str, hero_top: str, hero_accent: str, paragraphs: s
 </html>"""
 
 
+def account_invitation_html(full_name: str, email: str) -> str:
+    """Sent when an admin adds an account. Carries no code: reset codes last
+    minutes and an invitation may sit unread for days."""
+    paragraphs = (
+        '<p style="margin:0 0 8px 0;font-size:17px;font-weight:700;color:#0a0a0a;">'
+        f"Hi {_escape_html(full_name)},</p>"
+        '<p style="margin:0 0 20px 0;font-size:15px;line-height:1.6;color:#333;">'
+        "The Kida team has created an account for you with "
+        f"<strong>{_escape_html(email)}</strong>."
+        "</p>"
+        '<p style="margin:0 0 24px 0;font-size:15px;line-height:1.6;color:#333;">'
+        "To get started, choose <strong>Forgot password</strong> on the sign-in "
+        "screen and enter this email address. We'll send you a code to set your "
+        "password. You can also sign in with Google or Apple if they use this "
+        "address."
+        "</p>"
+        f'<a href="{_escape_html(_site_url(), quote=True)}" '
+        'style="display:inline-block;padding:14px 28px;background:#0a0a0a;color:#fff;'
+        'font-size:14px;font-weight:700;text-decoration:none;border-radius:4px;'
+        'letter-spacing:0.02em;">Go to Kida &rarr;</a>'
+        '<p style="margin:24px 0 0 0;font-size:14px;line-height:1.6;color:#666;">'
+        "Weren't expecting this? Contact support@litcode.com.ng."
+        "</p>"
+    )
+    return _simple_notice_html("INVITATION", "Your account", "is ready.", paragraphs)
+
+
+def account_invitation_text(full_name: str, email: str) -> str:
+    return (
+        f"Hi {full_name},\n\n"
+        f"The Kida team has created an account for you with {email}.\n\n"
+        "To get started, choose Forgot password on the sign-in screen and enter\n"
+        "this email address. We'll send you a code to set your password. You can\n"
+        "also sign in with Google or Apple if they use this address.\n\n"
+        f"Go to Kida: {_site_url()}\n\n"
+        "Weren't expecting this? Contact support@litcode.com.ng."
+        + _text_footer()
+    )
+
+
 def deletion_request_html(confirm_url: str, ttl_minutes: int) -> str:
     """Confirmation link for a deletion asked for from the public web page.
 
