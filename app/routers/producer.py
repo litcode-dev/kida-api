@@ -140,7 +140,7 @@ async def upload_loop(
         price=price, is_free=is_free,
         tags=[t.strip() for t in tags.split(",") if t.strip()],
     )
-    loop = await loop_service.create_loop(db, file, data, producer.id, thumbnail=thumbnail)
+    loop = await loop_service.create_loop(db, file, data, producer, thumbnail=thumbnail)
     await enqueue(process_loop_upload, str(loop.id))
     return success(LoopResponse.model_validate(loop).model_dump(), "Loop upload queued")
 
@@ -193,7 +193,7 @@ async def update_loop(
         is_free=is_free,
     )
     loop, should_reprocess = await loop_service.update_loop(
-        db, loop_id, data, thumbnail=thumbnail, file=file
+        db, loop_id, data, producer, thumbnail=thumbnail, file=file
     )
     if should_reprocess:
         await enqueue(process_loop_upload, str(loop_id))
@@ -304,7 +304,7 @@ async def upload_drone(
         is_free=is_free,
         category_id=category_id,
     )
-    drone = await drone_service.create_drone(db, file, data, producer.id, thumbnail=thumbnail)
+    drone = await drone_service.create_drone(db, file, data, producer, thumbnail=thumbnail)
     import structlog as _structlog
     try:
         await cache_service.delete_pattern("drone:list:*")
@@ -354,7 +354,7 @@ async def bulk_upload_drones(
         )
 
     drone, pads = await drone_service.bulk_create_drones(
-        db, files, validated_keys, title, price, is_free, category_id, producer.id,
+        db, files, validated_keys, title, price, is_free, category_id, producer,
         thumbnail=thumbnail, description=description
     )
     import structlog as _structlog
@@ -434,7 +434,7 @@ async def update_drone(
         is_free=is_free,
         category_id=category_id,
     )
-    drone = await drone_service.update_drone(db, drone_id, data, thumbnail=thumbnail)
+    drone = await drone_service.update_drone(db, drone_id, data, producer, thumbnail=thumbnail)
     import structlog as _structlog
     try:
         await cache_service.delete_pattern("drone:list:*")
@@ -455,7 +455,7 @@ async def replace_drone_pad_audio(
 ):
     existing = await drone_service.get_drone(db, drone_id)
     _assert_owns(existing, producer, "drone")
-    pad = await drone_service.replace_pad_audio(db, drone_id, pad_id, file)
+    pad = await drone_service.replace_pad_audio(db, drone_id, pad_id, file, producer)
     import structlog as _structlog
     try:
         await cache_service.delete_pattern("drone:list:*")
@@ -508,7 +508,7 @@ async def create_drum_kit(
         price=price,
     )
     kit, sample_ids = await drum_kit_service.create_drum_kit(
-        db, data, producer.id, sample_files, labels, thumbnail=thumbnail
+        db, data, producer, sample_files, labels, thumbnail=thumbnail
     )
     for sid in sample_ids:
         await enqueue(process_drum_sample_upload, sid)
@@ -578,7 +578,7 @@ async def update_drum_kit(
         DrumKitUpdate,
         title=title, description=description, price=price, is_free=is_free,
     )
-    kit = await drum_kit_service.update_drum_kit(db, kit_id, data, thumbnail=thumbnail)
+    kit = await drum_kit_service.update_drum_kit(db, kit_id, data, producer, thumbnail=thumbnail)
     return success(DrumKitResponse.model_validate(kit).model_dump(), "Drum kit updated")
 
 
@@ -594,6 +594,6 @@ async def replace_drum_sample_audio(
 ):
     existing = await drum_kit_service.get_drum_kit(db, kit_id)
     _assert_owns(existing, producer, "drum kit")
-    sample = await drum_kit_service.replace_sample_audio(db, kit_id, sample_id, file)
+    sample = await drum_kit_service.replace_sample_audio(db, kit_id, sample_id, file, producer)
     await enqueue(process_drum_sample_upload, str(sample_id))
     return success({"sample_id": str(sample.id), "status": sample.status}, "Sample audio replacement queued")

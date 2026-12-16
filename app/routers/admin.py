@@ -948,7 +948,7 @@ async def delete_loop(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    await loop_service.delete_loop(db, loop_id)
+    await loop_service.delete_loop(db, loop_id, admin)
     return success(message="Loop deleted")
 
 
@@ -1297,10 +1297,12 @@ async def delete_user(
 
 @router.get(
     "/audit-logs",
-    summary="List admin actions",
+    summary="List audited actions",
     description=(
-        "Who did what to which account or MCP key, newest first. Super admins "
-        "only.\n\n"
+        "Who did what to which account, MCP key, loop, drone or drum kit, newest "
+        "first. Producers' changes to their own content are included; "
+        "`actor_role` tells them from admins. Super admins only.\n\n"
+        "For content, `target` is its owner and `details` says what changed.\n\n"
         "`actor` and `target` are null once that account is deleted; "
         "`target_deleted` tells that apart from an action with no target. "
         "Filtering by the id of a deleted account still finds its history."
@@ -1313,8 +1315,10 @@ async def list_audit_logs(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     action: AdminAction | None = None,
-    actor_id: uuid.UUID | None = Query(None, description="The admin who acted"),
-    target_user_id: uuid.UUID | None = Query(None, description="The account acted on"),
+    actor_id: uuid.UUID | None = Query(None, description="The person who acted"),
+    target_user_id: uuid.UUID | None = Query(
+        None, description="The account acted on, or the owner of the content"
+    ),
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_super_admin),
 ):
@@ -1505,7 +1509,7 @@ async def delete_drone(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    await drone_service.delete_drone(db, drone_id)
+    await drone_service.delete_drone(db, drone_id, admin)
     import structlog as _structlog
     try:
         await cache_service.delete_pattern("drone:list:*")
@@ -1536,7 +1540,7 @@ async def delete_drum_kit(
     admin=Depends(require_admin),
 ):
     import structlog as _structlog
-    await drum_kit_service.delete_drum_kit(db, kit_id)
+    await drum_kit_service.delete_drum_kit(db, kit_id, admin)
     try:
         await cache_service.delete(f"drum_kit:detail:{kit_id}")
         await cache_service.delete_pattern("drum_kit:list:*")
@@ -1715,7 +1719,7 @@ async def upload_loop(
         desired_price_usd=desired_price_usd,
         tags=[t.strip() for t in tags.split(",") if t.strip()],
     )
-    loop = await loop_service.create_loop(db, file, data, admin.id, thumbnail=thumbnail)
+    loop = await loop_service.create_loop(db, file, data, admin, thumbnail=thumbnail)
     await enqueue(process_loop_upload, str(loop.id))
     return success(LoopResponse.model_validate(loop).model_dump(), "Loop upload queued")
 
@@ -1814,7 +1818,7 @@ async def update_loop(
         desired_price_usd=desired_price_usd,
     )
     loop, should_reprocess = await loop_service.update_loop(
-        db, loop_id, data, thumbnail=thumbnail, file=file
+        db, loop_id, data, admin, thumbnail=thumbnail, file=file
     )
     if should_reprocess:
         await enqueue(process_loop_upload, str(loop_id))
@@ -1893,7 +1897,7 @@ async def upload_drone(
         desired_price_usd=desired_price_usd,
         category_id=category_id,
     )
-    drone = await drone_service.create_drone(db, file, data, admin.id, thumbnail=thumbnail)
+    drone = await drone_service.create_drone(db, file, data, admin, thumbnail=thumbnail)
     import structlog as _structlog
     try:
         await cache_service.delete_pattern("drone:list:*")
@@ -1943,7 +1947,7 @@ async def bulk_upload_drones(
         )
 
     drone, pads = await drone_service.bulk_create_drones(
-        db, files, validated_keys, title, price, is_free, category_id, admin.id,
+        db, files, validated_keys, title, price, is_free, category_id, admin,
         thumbnail=thumbnail, description=description
     )
     import structlog as _structlog
@@ -2022,7 +2026,7 @@ async def update_drone(
         desired_price_usd=desired_price_usd,
         category_id=category_id,
     )
-    drone = await drone_service.update_drone(db, drone_id, data, thumbnail=thumbnail)
+    drone = await drone_service.update_drone(db, drone_id, data, admin, thumbnail=thumbnail)
     import structlog as _structlog
     try:
         await cache_service.delete_pattern("drone:list:*")
@@ -2041,7 +2045,7 @@ async def replace_drone_pad_audio(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    pad = await drone_service.replace_pad_audio(db, drone_id, pad_id, file)
+    pad = await drone_service.replace_pad_audio(db, drone_id, pad_id, file, admin)
     import structlog as _structlog
     try:
         await cache_service.delete_pattern("drone:list:*")
@@ -2096,7 +2100,7 @@ async def create_drum_kit(
         desired_price_usd=desired_price_usd,
     )
     kit, sample_ids = await drum_kit_service.create_drum_kit(
-        db, data, admin.id, sample_files, labels, thumbnail=thumbnail
+        db, data, admin, sample_files, labels, thumbnail=thumbnail
     )
     for sid in sample_ids:
         await enqueue(process_drum_sample_upload, sid)
@@ -2165,7 +2169,7 @@ async def update_drum_kit(
         title=title, description=description, price=price, is_free=is_free,
         desired_price_usd=desired_price_usd,
     )
-    kit = await drum_kit_service.update_drum_kit(db, kit_id, data, thumbnail=thumbnail)
+    kit = await drum_kit_service.update_drum_kit(db, kit_id, data, admin, thumbnail=thumbnail)
     return success(DrumKitResponse.model_validate(kit).model_dump(), "Drum kit updated")
 
 
@@ -2179,7 +2183,7 @@ async def replace_drum_sample_audio(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    sample = await drum_kit_service.replace_sample_audio(db, kit_id, sample_id, file)
+    sample = await drum_kit_service.replace_sample_audio(db, kit_id, sample_id, file, admin)
     await enqueue(process_drum_sample_upload, str(sample_id))
     return success({"sample_id": str(sample.id), "status": sample.status}, "Sample audio replacement queued")
 

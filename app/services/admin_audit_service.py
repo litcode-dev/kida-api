@@ -1,17 +1,23 @@
 """Writing and reading the admin audit log."""
 import uuid
+from collections.abc import Iterable
 
-from sqlalchemy import func, select, update
+from pydantic_core import to_jsonable_python
+from sqlalchemy import func, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.models.admin_audit_log import AdminAction, AdminAuditLog
+from app.models.drone_pad import Drone
+from app.models.drum_kit import DrumKit
+from app.models.loop import Loop
 from app.models.user import User
 from app.services.account_deletion_service import subject_hash
 
-# Details an admin typed. They can hold anything, the person's name included,
-# so they are erased along with the account they were written about.
-_FREE_TEXT_DETAILS = ("reason", "note")
+# Details somebody typed. They can hold anything, a person's name included (an
+# AI loop is titled with its owner's prompt), so they are erased along with the
+# account they were written about.
+_FREE_TEXT_DETAILS = ("reason", "note", "title", "changes")
 
 
 def record(
@@ -30,14 +36,68 @@ def record(
     emails of people; only the keys in ``_FREE_TEXT_DETAILS`` are erased when
     the target's account is.
     """
+    _stage(db, actor, action, target.id if target else None, details)
+
+
+def record_item(
+    db: AsyncSession,
+    actor: User,
+    action: AdminAction,
+    item: Loop | Drone | DrumKit,
+    **details,
+) -> None:
+    """``record`` for content. The target is whoever owns the item."""
+    _stage(
+        db, actor, action, item.created_by,
+        {"item_id": str(item.id), "title": item.title, **details},
+    )
+
+
+def record_item_edit(
+    db: AsyncSession,
+    actor: User,
+    action: AdminAction,
+    item: Loop | Drone | DrumKit,
+    fields: Iterable[str],
+    replaced: list[str],
+) -> None:
+    """Record the old and new value of each of ``fields`` that was changed.
+
+    Reads the item's unsaved changes, so call it after setting them and before
+    anything flushes. ``replaced`` names the files swapped for new ones. An edit
+    that changed nothing leaves no row.
+    """
+    attrs = inspect(item).attrs
+    changes = {}
+    for field in fields:
+        history = attrs[field].history
+        if history.has_changes():
+            changes[field] = {
+                "from": history.deleted[0] if history.deleted else None,
+                "to": history.added[0],
+            }
+    if changes or replaced:
+        record_item(
+            db, actor, action, item,
+            changes=to_jsonable_python(changes) or None, replaced=replaced or None,
+        )
+
+
+def _stage(
+    db: AsyncSession,
+    actor: User,
+    action: AdminAction,
+    target_id: uuid.UUID | None,
+    details: dict,
+) -> None:
     db.add(
         AdminAuditLog(
             action=action.value,
             actor_id=actor.id,
             actor_hash=subject_hash(actor.id),
             actor_role=actor.role.value,
-            target_user_id=target.id if target else None,
-            target_hash=subject_hash(target.id) if target else None,
+            target_user_id=target_id,
+            target_hash=subject_hash(target_id) if target_id else None,
             details={k: v for k, v in details.items() if v is not None},
         )
     )

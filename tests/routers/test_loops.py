@@ -223,7 +223,7 @@ async def test_update_loop_to_free_flips_is_paid(db_session):
     assert (loop.is_free, loop.is_paid) == (False, True)
 
     updated, _ = await loop_service.update_loop(
-        db_session, loop.id, LoopUpdate(is_free=True)
+        db_session, loop.id, LoopUpdate(is_free=True), user
     )
     assert (updated.is_free, updated.is_paid) == (True, False)
 
@@ -238,7 +238,7 @@ async def test_update_loop_to_paid_flips_is_paid(db_session):
     assert (loop.is_free, loop.is_paid) == (True, False)
 
     updated, _ = await loop_service.update_loop(
-        db_session, loop.id, LoopUpdate(is_free=False)
+        db_session, loop.id, LoopUpdate(is_free=False), user
     )
     assert (updated.is_free, updated.is_paid) == (False, True)
 
@@ -252,7 +252,7 @@ async def test_update_loop_without_is_free_leaves_flags_alone(db_session):
     loop = await _create_loop(db_session, user.id, is_free=False)
 
     updated, _ = await loop_service.update_loop(
-        db_session, loop.id, LoopUpdate(title="Renamed")
+        db_session, loop.id, LoopUpdate(title="Renamed"), user
     )
     assert updated.title == "Renamed"
     assert (updated.is_free, updated.is_paid) == (False, True)

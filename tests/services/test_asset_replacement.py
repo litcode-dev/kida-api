@@ -78,7 +78,7 @@ async def test_replacing_audio_keeps_the_object_the_reencode_overwrites(db_sessi
          patch("app.services.loop_service.s3_service.upload_bytes", new=AsyncMock()), \
          patch("app.services.loop_service.s3_service.delete_object", new=AsyncMock()) as delete:
         updated, should_reprocess = await loop_service.update_loop(
-            db_session, loop.id, LoopUpdate(),
+            db_session, loop.id, LoopUpdate(), user,
             file=_upload("new.wav", b"RIFF", "audio/wav"),
         )
 
@@ -106,7 +106,7 @@ async def test_a_failed_update_leaves_the_old_thumbnail_in_place(db_session):
          patch("app.services.loop_service.s3_service.delete_object", new=AsyncMock()) as delete:
         with pytest.raises(AppError):
             await loop_service.update_loop(
-                db_session, loop_id, LoopUpdate(),
+                db_session, loop_id, LoopUpdate(), user,
                 thumbnail=_upload("t.png", b"image-bytes", "image/png"),
                 file=_upload("new.mp3", b"not-a-wav", "audio/mpeg"),
             )
@@ -131,7 +131,7 @@ async def test_a_successful_thumbnail_swap_removes_the_old_object(db_session):
     with patch("app.services.loop_service.s3_service.upload_bytes", new=AsyncMock()), \
          patch("app.services.s3_service.delete_object", new=AsyncMock()) as delete:
         updated, _ = await loop_service.update_loop(
-            db_session, loop.id, LoopUpdate(),
+            db_session, loop.id, LoopUpdate(), user,
             thumbnail=_upload("t.png", b"different-image-bytes", "image/png"),
         )
 
@@ -150,7 +150,7 @@ async def test_a_stale_object_that_will_not_delete_does_not_fail_the_update(db_s
     with patch("app.services.loop_service.s3_service.upload_bytes", new=AsyncMock()), \
          patch("app.services.s3_service.delete_object", new=boom):
         updated, _ = await loop_service.update_loop(
-            db_session, loop.id, LoopUpdate(title="Renamed"),
+            db_session, loop.id, LoopUpdate(title="Renamed"), user,
             thumbnail=_upload("t.png", b"different-image-bytes", "image/png"),
         )
 
@@ -163,7 +163,7 @@ async def test_deleting_a_loop_removes_its_objects_after_the_row_is_gone(db_sess
     loop = await _loop(db_session, user.id)
 
     with patch("app.services.s3_service.delete_object", new=AsyncMock()) as delete:
-        await loop_service.delete_loop(db_session, loop.id)
+        await loop_service.delete_loop(db_session, loop.id, user)
 
     deleted = {call.args[0] for call in delete.await_args_list}
     assert "loops/encrypted/old.wav.enc" in deleted

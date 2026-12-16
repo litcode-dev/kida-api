@@ -1,4 +1,4 @@
-"""What admins did to accounts and access keys, and who did it.
+"""What staff did to accounts, access keys and content, and who did it.
 
 Append-only: nothing in the API edits or removes a row. People are referenced
 twice. The ids are for showing names while the accounts exist, and go null when
@@ -33,6 +33,15 @@ class AdminAction(str, enum.Enum):
     mcp_key_rotated = "mcp_key.rotated"
     mcp_key_revoked = "mcp_key.revoked"
     mcp_key_deleted = "mcp_key.deleted"
+    loop_created = "loop.created"
+    loop_updated = "loop.updated"
+    loop_deleted = "loop.deleted"
+    drone_created = "drone.created"
+    drone_updated = "drone.updated"
+    drone_deleted = "drone.deleted"
+    drum_kit_created = "drum_kit.created"
+    drum_kit_updated = "drum_kit.updated"
+    drum_kit_deleted = "drum_kit.deleted"
 
 
 class AdminAuditLog(Base):
@@ -48,7 +57,8 @@ class AdminAuditLog(Base):
     # The role held at the time, which may not be the one held now.
     actor_role: Mapped[str] = mapped_column(String(20), nullable=False)
 
-    # Both null when the action was not about an account.
+    # The account acted on, or the owner of the content acted on. Both null when
+    # the action was about neither.
     target_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )

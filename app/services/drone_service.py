@@ -6,6 +6,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 from fastapi import UploadFile
 
+from app.models.admin_audit_log import AdminAction
 from app.models.drone_pad import Drone, DronePad, DronePadCategory, MusicalKey
 from app.models.purchase import Purchase
 from app.models.monthly_download_usage import MonthlyQuotaType
@@ -17,7 +18,9 @@ from app.schemas.drone_pad import (
     DronePadUpdate,
 )
 from app.exceptions import NotFoundError, EntitlementError
-from app.services import monthly_quota_service, price_sync_service, readiness, s3_service
+from app.services import (
+    admin_audit_service, monthly_quota_service, price_sync_service, readiness, s3_service,
+)
 from app.utils.audio_validator import validate_wav_upload
 
 
@@ -126,7 +129,7 @@ async def create_drone(
     db: AsyncSession,
     file: UploadFile,
     data: DronePadCreate,
-    created_by: uuid.UUID,
+    created_by: User,
     thumbnail: UploadFile | None = None,
 ) -> Drone:
     # A one-pad group cannot cover the required keys, so this always refuses.
@@ -163,7 +166,7 @@ async def create_drone(
         is_free=data.is_free,
         desired_price_usd=data.desired_price_usd,
         category_id=data.category_id,
-        created_by=created_by,
+        created_by=created_by.id,
     )
     if not drone.is_free:
         price_sync_service.ensure_sku(drone, "drone")
@@ -176,6 +179,7 @@ async def create_drone(
         status="processing",
     )
     db.add(drone)
+    admin_audit_service.record_item(db, created_by, AdminAction.drone_created, drone)
     db.add(pad)
     await db.commit()
     loaded = await get_drone(db, drone.id)
@@ -283,7 +287,7 @@ async def bulk_create_drones(
     price,
     is_free: bool,
     category_id: uuid.UUID | None,
-    created_by: uuid.UUID,
+    created_by: User,
     thumbnail: UploadFile | None = None,
     description: str | None = None,
 ) -> tuple[Drone, list[DronePad]]:
@@ -319,11 +323,12 @@ async def bulk_create_drones(
         price=price,
         is_free=is_free,
         category_id=category_id,
-        created_by=created_by,
+        created_by=created_by.id,
     )
     if not drone.is_free:
         price_sync_service.ensure_sku(drone, "drone")
     db.add(drone)
+    admin_audit_service.record_item(db, created_by, AdminAction.drone_created, drone)
     await db.flush()
 
     pads = []
@@ -452,10 +457,12 @@ async def update_drone(
     db: AsyncSession,
     drone_id: uuid.UUID,
     data: DronePadUpdate,
+    actor: User,
     thumbnail: UploadFile | None = None,
 ) -> Drone:
     drone = await get_drone(db, drone_id)
     stale_keys: list[str] = []
+    replaced: list[str] = []
 
     if thumbnail:
         old_thumb_key = drone.pads[0].thumbnail_s3_key if drone.pads else None
@@ -468,8 +475,10 @@ async def update_drone(
         await s3_service.upload_bytes(new_thumb_key, thumb_bytes, content_type)
         # Removed once the row naming the replacement is committed — deleting
         # here and then rolling back leaves the row pointing at nothing.
-        if old_thumb_key and old_thumb_key != new_thumb_key:
-            stale_keys.append(old_thumb_key)
+        if old_thumb_key != new_thumb_key:
+            replaced.append("thumbnail")
+            if old_thumb_key:
+                stale_keys.append(old_thumb_key)
         drone.thumbnail_url = _thumbnail_url_for_key(new_thumb_key)
         for pad in drone.pads:
             pad.thumbnail_s3_key = new_thumb_key
@@ -485,6 +494,9 @@ async def update_drone(
         if not drone.is_free:
             price_sync_service.ensure_sku(drone, "drone")
 
+    admin_audit_service.record_item_edit(
+        db, actor, AdminAction.drone_updated, drone, DronePadUpdate.model_fields, replaced
+    )
     await db.commit()
     await s3_service.delete_objects_after_commit(stale_keys)
     return await get_drone(db, drone_id)
@@ -495,6 +507,7 @@ async def replace_pad_audio(
     drone_id: uuid.UUID,
     pad_id: uuid.UUID,
     file: UploadFile,
+    actor: User,
 ) -> DronePad:
     pad = await get_drone_pad(db, pad_id)
     if pad.drone_id != drone_id:
@@ -512,12 +525,16 @@ async def replace_pad_audio(
     pad.file_s3_key = None
     pad.preview_s3_key = None
     pad.status = "processing"
+    admin_audit_service.record_item(
+        db, actor, AdminAction.drone_updated, pad.drone,
+        replaced=["audio"], pad=pad.key.value,
+    )
     await db.commit()
     await db.refresh(pad)
     return pad
 
 
-async def delete_drone(db: AsyncSession, drone_id: uuid.UUID) -> None:
+async def delete_drone(db: AsyncSession, drone_id: uuid.UUID, actor: User) -> None:
     drone = await get_drone(db, drone_id)
     keys_to_delete = [
         key
@@ -525,6 +542,7 @@ async def delete_drone(db: AsyncSession, drone_id: uuid.UUID) -> None:
         for key in (pad.file_s3_key, pad.preview_s3_key, pad.thumbnail_s3_key)
         if key
     ]
+    admin_audit_service.record_item(db, actor, AdminAction.drone_deleted, drone)
     await db.delete(drone)
     await db.commit()
 

@@ -257,7 +257,7 @@ async def test_the_service_refuses_a_single_pad_even_when_called_directly(db_ses
 
     with patch.object(drone_service.s3_service, "upload_bytes", new=AsyncMock()) as upload:
         with pytest.raises(AppError) as exc:
-            await drone_service.create_drone(db_session, None, data, user.id)
+            await drone_service.create_drone(db_session, None, data, user)
 
     assert exc.value.status_code == 422
     upload.assert_not_awaited()

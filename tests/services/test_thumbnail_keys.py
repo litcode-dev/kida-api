@@ -112,11 +112,11 @@ async def test_replacing_a_loop_thumbnail_changes_the_key(db_session):
         patcher.start()
     try:
         await loop_service.update_loop(
-            db_session, loop.id, LoopUpdate(), thumbnail=_Upload(b"FIRST"),
+            db_session, loop.id, LoopUpdate(), user, thumbnail=_Upload(b"FIRST"),
         )
         first = loop.thumbnail_s3_key
         await loop_service.update_loop(
-            db_session, loop.id, LoopUpdate(), thumbnail=_Upload(b"SECOND"),
+            db_session, loop.id, LoopUpdate(), user, thumbnail=_Upload(b"SECOND"),
         )
     finally:
         for patcher in s3.patches("loop_service"):
@@ -138,12 +138,12 @@ async def test_re_uploading_the_identical_image_keeps_the_key(db_session):
         patcher.start()
     try:
         await loop_service.update_loop(
-            db_session, loop.id, LoopUpdate(), thumbnail=_Upload(b"SAME"),
+            db_session, loop.id, LoopUpdate(), user, thumbnail=_Upload(b"SAME"),
         )
         first = loop.thumbnail_s3_key
         s3.deleted.clear()
         await loop_service.update_loop(
-            db_session, loop.id, LoopUpdate(), thumbnail=_Upload(b"SAME"),
+            db_session, loop.id, LoopUpdate(), user, thumbnail=_Upload(b"SAME"),
         )
     finally:
         for patcher in s3.patches("loop_service"):
@@ -171,7 +171,7 @@ async def test_the_old_object_is_removed_only_after_the_upload(db_session):
          patch("app.services.loop_service.s3_service.delete_object", new=_capture):
         with pytest.raises(RuntimeError):
             await loop_service.update_loop(
-                db_session, loop.id, LoopUpdate(), thumbnail=_Upload(b"NEW"),
+                db_session, loop.id, LoopUpdate(), user, thumbnail=_Upload(b"NEW"),
             )
 
     assert deleted == []
@@ -196,11 +196,11 @@ async def test_replacing_a_drum_kit_thumbnail_changes_the_key(db_session):
         patcher.start()
     try:
         await drum_kit_service.update_drum_kit(
-            db_session, kit.id, DrumKitUpdate(), thumbnail=_Upload(b"FIRST"),
+            db_session, kit.id, DrumKitUpdate(), user, thumbnail=_Upload(b"FIRST"),
         )
         first = kit.thumbnail_s3_key
         await drum_kit_service.update_drum_kit(
-            db_session, kit.id, DrumKitUpdate(), thumbnail=_Upload(b"SECOND"),
+            db_session, kit.id, DrumKitUpdate(), user, thumbnail=_Upload(b"SECOND"),
         )
     finally:
         for patcher in s3.patches("drum_kit_service"):
@@ -234,11 +234,11 @@ async def test_replacing_a_drone_thumbnail_changes_the_key(db_session):
         patcher.start()
     try:
         await drone_service.update_drone(
-            db_session, drone.id, DronePadUpdate(), thumbnail=_Upload(b"FIRST"),
+            db_session, drone.id, DronePadUpdate(), user, thumbnail=_Upload(b"FIRST"),
         )
         first = s3.uploaded[-1]
         await drone_service.update_drone(
-            db_session, drone.id, DronePadUpdate(), thumbnail=_Upload(b"SECOND"),
+            db_session, drone.id, DronePadUpdate(), user, thumbnail=_Upload(b"SECOND"),
         )
     finally:
         for patcher in s3.patches("drone_service"):

@@ -4,10 +4,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 from fastapi import UploadFile
+from app.models.admin_audit_log import AdminAction
 from app.models.drum_kit import DrumKit, DrumSample
+from app.models.user import User
 from app.schemas.drum_kit import DrumKitCreate, DrumKitFilter, DrumKitUpdate
 from app.exceptions import NotFoundError, AppError
-from app.services import price_sync_service, readiness, s3_service, store_sku
+from app.services import (
+    admin_audit_service, price_sync_service, readiness, s3_service, store_sku,
+)
 from app.utils.audio_validator import validate_wav_upload
 
 MAX_SAMPLES_PER_KIT = 50
@@ -22,7 +26,7 @@ def _slugify(title: str, uid: str) -> str:
 async def create_drum_kit(
     db: AsyncSession,
     data: DrumKitCreate,
-    created_by: uuid.UUID,
+    created_by: User,
     sample_files: list[UploadFile],
     sample_labels: list[str],
     thumbnail: UploadFile | None = None,
@@ -60,9 +64,10 @@ async def create_drum_kit(
         price=data.price,
         desired_price_usd=data.desired_price_usd,
         store_product_id=store_product_id,
-        created_by=created_by,
+        created_by=created_by.id,
     )
     db.add(kit)
+    admin_audit_service.record_item(db, created_by, AdminAction.drum_kit_created, kit)
     await db.flush()
 
     sample_ids = []
@@ -97,10 +102,12 @@ async def update_drum_kit(
     db: AsyncSession,
     kit_id: uuid.UUID,
     data: DrumKitUpdate,
+    actor: User,
     thumbnail: UploadFile | None = None,
 ) -> DrumKit:
     kit = await get_drum_kit(db, kit_id)
     stale_keys: list[str] = []
+    replaced: list[str] = []
 
     if thumbnail:
         thumb_bytes = await thumbnail.read()
@@ -114,8 +121,10 @@ async def update_drum_kit(
         kit.thumbnail_s3_key = new_thumb_key
         # Removed once the row naming the replacement is committed — deleting
         # here and then rolling back leaves the row pointing at nothing.
-        if old_thumb_key and old_thumb_key != new_thumb_key:
-            stale_keys.append(old_thumb_key)
+        if old_thumb_key != new_thumb_key:
+            replaced.append("thumbnail")
+            if old_thumb_key:
+                stale_keys.append(old_thumb_key)
 
     update_fields = data.model_dump(exclude_none=True)
     new_desired = update_fields.pop("desired_price_usd", None)
@@ -128,6 +137,9 @@ async def update_drum_kit(
         if not kit.is_free:
             price_sync_service.ensure_sku(kit, "kit")
 
+    admin_audit_service.record_item_edit(
+        db, actor, AdminAction.drum_kit_updated, kit, DrumKitUpdate.model_fields, replaced
+    )
     await db.commit()
     await db.refresh(kit)
 
@@ -169,6 +181,7 @@ async def replace_sample_audio(
     kit_id: uuid.UUID,
     sample_id: uuid.UUID,
     file: UploadFile,
+    actor: User,
 ) -> DrumSample:
     sample = await db.get(DrumSample, sample_id)
     if not sample or sample.drum_kit_id != kit_id:
@@ -185,12 +198,16 @@ async def replace_sample_audio(
     # audio at all.
     sample.file_s3_key = None
     sample.status = "processing"
+    admin_audit_service.record_item(
+        db, actor, AdminAction.drum_kit_updated, await get_drum_kit(db, kit_id),
+        replaced=["audio"], sample=sample.label,
+    )
     await db.commit()
     await db.refresh(sample)
     return sample
 
 
-async def delete_drum_kit(db: AsyncSession, kit_id: uuid.UUID) -> None:
+async def delete_drum_kit(db: AsyncSession, kit_id: uuid.UUID, actor: User) -> None:
     result = await db.execute(
         select(DrumKit)
         .options(selectinload(DrumKit.samples))
@@ -209,6 +226,7 @@ async def delete_drum_kit(db: AsyncSession, kit_id: uuid.UUID) -> None:
     if kit.thumbnail_s3_key:
         keys_to_delete.append(kit.thumbnail_s3_key)
 
+    admin_audit_service.record_item(db, actor, AdminAction.drum_kit_deleted, kit)
     await db.delete(kit)
     await db.commit()
 

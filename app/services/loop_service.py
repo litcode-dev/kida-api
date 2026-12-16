@@ -3,6 +3,7 @@ import re
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, case, func, or_, select, tuple_, update
+from app.models.admin_audit_log import AdminAction
 from app.models.like import Like
 from app.models.loop import Genre, Loop
 from app.models.purchase import Purchase
@@ -12,7 +13,7 @@ from app.schemas.loop import (
     equivalent_time_signatures,
 )
 from app.exceptions import AppError, NotFoundError, EntitlementError
-from app.services import price_sync_service, s3_service
+from app.services import admin_audit_service, price_sync_service, s3_service
 from app.utils.audio_validator import validate_wav_upload
 from fastapi import UploadFile
 
@@ -29,7 +30,7 @@ async def create_loop(
     db: AsyncSession,
     file: UploadFile,
     data: LoopCreate,
-    created_by: uuid.UUID,
+    created_by: User,
     thumbnail: UploadFile | None = None,
 ) -> Loop:
     wav_bytes = await validate_wav_upload(file)
@@ -63,13 +64,14 @@ async def create_loop(
         is_paid=not data.is_free,
         desired_price_usd=data.desired_price_usd,
         thumbnail_s3_key=thumb_key,
-        created_by=created_by,
+        created_by=created_by.id,
         status="processing",
         position=await _top_of_arrangement(db),
     )
     if not loop.is_free:
         price_sync_service.ensure_sku(loop, "loop")
     db.add(loop)
+    admin_audit_service.record_item(db, created_by, AdminAction.loop_created, loop)
     await db.commit()
     await db.refresh(loop)
     return loop
@@ -413,6 +415,7 @@ async def update_loop(
     db: AsyncSession,
     loop_id: uuid.UUID,
     data: LoopUpdate,
+    actor: User,
     thumbnail: UploadFile | None = None,
     file: UploadFile | None = None,
 ) -> tuple[Loop, bool]:
@@ -423,6 +426,7 @@ async def update_loop(
     # is validated after the thumbnail is written — and a rollback would leave
     # the row pointing at an object that is already gone.
     stale_keys: list[str] = []
+    replaced: list[str] = []
 
     if thumbnail:
         thumb_bytes = await thumbnail.read()
@@ -437,8 +441,10 @@ async def update_loop(
         # same key, so only remove the old one when it really is a different key.
         await s3_service.upload_bytes(new_thumb_key, thumb_bytes, content_type)
         loop.thumbnail_s3_key = new_thumb_key
-        if old_thumb_key and old_thumb_key != new_thumb_key:
-            stale_keys.append(old_thumb_key)
+        if old_thumb_key != new_thumb_key:
+            replaced.append("thumbnail")
+            if old_thumb_key:
+                stale_keys.append(old_thumb_key)
 
     should_reprocess = False
     if file:
@@ -455,6 +461,7 @@ async def update_loop(
         loop.preview_s3_key = None
         loop.status = "processing"
         should_reprocess = True
+        replaced.append("audio")
 
     update_fields = data.model_dump(exclude_none=True)
     new_desired = update_fields.pop("desired_price_usd", None)
@@ -473,6 +480,9 @@ async def update_loop(
         if not loop.is_free:
             price_sync_service.ensure_sku(loop, "loop")
 
+    admin_audit_service.record_item_edit(
+        db, actor, AdminAction.loop_updated, loop, LoopUpdate.model_fields, replaced
+    )
     await db.commit()
     await db.refresh(loop)
 
@@ -480,7 +490,7 @@ async def update_loop(
     return loop, should_reprocess
 
 
-async def delete_loop(db: AsyncSession, loop_id: uuid.UUID) -> None:
+async def delete_loop(db: AsyncSession, loop_id: uuid.UUID, actor: User) -> None:
     loop = await get_loop(db, loop_id)
     keys_to_delete = [
         key for key in (
@@ -490,6 +500,7 @@ async def delete_loop(db: AsyncSession, loop_id: uuid.UUID) -> None:
             loop.thumbnail_s3_key,
         ) if key
     ]
+    admin_audit_service.record_item(db, actor, AdminAction.loop_deleted, loop)
     await db.delete(loop)
     await db.commit()
 

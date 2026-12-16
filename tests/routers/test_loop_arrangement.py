@@ -248,7 +248,7 @@ async def _upload(db, owner, title):
                 title=title, genre=Genre.afrobeat, bpm=90,
                 tempo_feel=TempoFeel.mid, price=Decimal("0"), is_free=True,
             ),
-            owner.id,
+            owner,
         )
     loop.status = "ready"
     loop.file_s3_key = f"loops/{loop.id}.enc"
