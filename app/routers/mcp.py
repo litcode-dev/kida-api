@@ -67,7 +67,8 @@ async def _authenticate_mcp(
     summary="Kida Email Broadcast MCP Server (Streamable HTTP)",
     description=(
         "Remote Model Context Protocol (MCP) JSON-RPC 2.0 endpoint for AI agents "
-        "to design, preview, and save customized Kida email broadcast drafts.\n\n"
+        "to design, preview, and save customized Kida email broadcast drafts, and to "
+        "draft, test, and send push notifications (sending requires `confirm: true`).\n\n"
         "Authenticate with `Authorization: Bearer <MCP_API_KEY>` (or `X-MCP-API-Key`) "
         "or an admin JWT (`Authorization: Bearer <access_token>`)."
     ),

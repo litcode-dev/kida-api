@@ -267,13 +267,11 @@ async def test_mcp_can_create_update_list_and_delete_push_drafts(client, db_sess
         assert resp.status_code == 200
         return resp.json()["result"]
 
-    # Verify no mass-send push tool is exposed on MCP
     tools = await client.post(
         "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=mcp_headers
     )
     names = {t["name"] for t in tools.json()["result"]["tools"]}
-    assert "create_push_draft" in names
-    assert "send_push_draft" not in names
+    assert {"create_push_draft", "send_push_test", "send_push_draft"} <= names
 
     created = await call_tool(
         "create_push_draft",
@@ -290,3 +288,74 @@ async def test_mcp_can_create_update_list_and_delete_push_drafts(client, db_sess
 
     deleted = await call_tool("delete_push_draft", {"draft_id": draft_id})
     assert deleted["structuredContent"]["deleted"] is True
+
+
+def _mcp_tool_caller(client, monkeypatch):
+    monkeypatch.setattr("app.routers.mcp.get_settings", lambda: MagicMock(mcp_api_key="mcp-push-key"))
+    mcp_headers = {"Authorization": "Bearer mcp-push-key"}
+
+    async def call_tool(name: str, arguments: dict):
+        resp = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+            headers=mcp_headers,
+        )
+        assert resp.status_code == 200
+        return resp.json()["result"]
+
+    return call_tool
+
+
+@pytest.mark.asyncio
+async def test_mcp_send_push_draft_requires_confirm_then_sends_once(client, db_session, monkeypatch):
+    call_tool = _mcp_tool_caller(client, monkeypatch)
+    created = await call_tool(
+        "create_push_draft",
+        {"title": "AI Push", "message": "New drop just landed!", "target_type": "broadcast"},
+    )
+    draft_id = created["structuredContent"]["draft"]["id"]
+
+    mock_send = AsyncMock(return_value={"status_code": 200, "body": {"id": "os-9", "recipients": 7}})
+    with patch("app.services.onesignal_service.send_to_all", new=mock_send):
+        unconfirmed = await call_tool("send_push_draft", {"draft_id": draft_id})
+        assert unconfirmed["isError"] is True
+        assert "confirm" in unconfirmed["content"][0]["text"]
+        mock_send.assert_not_awaited()
+
+        sent = await call_tool("send_push_draft", {"draft_id": draft_id, "confirm": True})
+        assert sent["isError"] is False
+        broadcast = sent["structuredContent"]["broadcast"]
+        assert broadcast["status"] == "sent"
+        assert broadcast["recipients_count"] == 7
+        mock_send.assert_awaited_once()
+
+        again = await call_tool("send_push_draft", {"draft_id": draft_id, "confirm": True})
+        assert again["isError"] is True
+        assert mock_send.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_mcp_send_push_test_targets_one_user_and_leaves_draft_unsent(client, db_session, monkeypatch):
+    call_tool = _mcp_tool_caller(client, monkeypatch)
+    target = await _make_user(db_session, role=UserRole.user, player_id="sub-1")
+    created = await call_tool(
+        "create_push_draft",
+        {"title": "AI Push", "message": "New drop just landed!", "target_type": "broadcast"},
+    )
+    draft_id = created["structuredContent"]["draft"]["id"]
+
+    mock_send = AsyncMock(return_value={"responses": [{"body": {"id": "os-t"}}], "unreachable": []})
+    with patch("app.services.onesignal_service.send_to_user", new=mock_send):
+        res = await call_tool("send_push_test", {"user_id": str(target.id), "draft_id": draft_id})
+
+    assert res["isError"] is False
+    mock_send.assert_awaited_once()
+    assert mock_send.await_args.args == (str(target.id),)
+    assert mock_send.await_args.kwargs["title"] == "[Test] AI Push"
+    assert mock_send.await_args.kwargs["subscription_id"] == "sub-1"
+
+    fetched = await call_tool("get_push_broadcast", {"broadcast_id": draft_id})
+    assert fetched["structuredContent"]["broadcast"]["status"] == "draft"
+
+    missing = await call_tool("send_push_test", {"user_id": str(target.id)})
+    assert missing["isError"] is True
