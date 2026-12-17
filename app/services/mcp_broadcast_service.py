@@ -8,18 +8,20 @@ Cursor, ChatGPT, Codex, Antigravity, etc.) can:
 - Render & inspect live sanitized HTML + plain-text previews
 - Save, update, list, and delete drafts that immediately appear in the Admin UI
 - Send a single-address ``[Preview]`` test email
+- Save push notification drafts, send a test push to one user, and send a saved
+  push draft to its audience (``send_push_draft``, which requires ``confirm: true``)
 
-Deliberately does NOT expose mass sending: an AI agent prepares drafts and
+Email broadcasts are never mass-sent from here: an AI agent prepares drafts and
 previews, and a human admin approves and clicks Send in the admin dashboard.
 """
 import json
 import uuid
 from typing import Any
 
-from pydantic import BaseModel, EmailStr, Field, ValidationError
+from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.exceptions import AppError
+from app.exceptions import AppError, NotFoundError
 from app.schemas.broadcast import (
     BroadcastAlignment,
     BroadcastAudience,
@@ -38,11 +40,14 @@ from app.schemas.push_broadcast import (
     PushBroadcastStatusEnum,
     PushDraftCreate,
     PushDraftUpdate,
+    _normalize_image_url,
 )
+from app.models.user import User
 from app.schemas.upload import PresignUploadRequest, UploadPurpose
 from app.services import (
     broadcast_service,
     email_service,
+    onesignal_service,
     push_broadcast_service,
     upload_presign_service,
 )
@@ -55,8 +60,12 @@ SERVER_INSTRUCTIONS = (
     "Kida's visual identity and theme presets. Use `render_email_preview` to inspect "
     "your generated HTML before saving. Save finished designs with `create_broadcast_draft` "
     "(or refine existing ones with `update_broadcast_draft`) so the admin can review and "
-    "send them from the Kida Admin dashboard. Never claim a broadcast has been sent to "
-    "all users — this server only creates drafts and single-address test previews."
+    "send them from the Kida Admin dashboard. Never claim an email broadcast has been sent "
+    "to all users — for email this server only creates drafts and single-address test previews. "
+    "Push notifications can be sent: save a draft with `create_push_draft`, optionally check it "
+    "on one device with `send_push_test`, then call `send_push_draft` with `confirm: true` "
+    "only after the user has explicitly approved sending that draft to its audience. "
+    "A sent push cannot be recalled, edited, or re-sent."
 )
 
 THEME_PRESETS: dict[str, dict[str, Any]] = {
@@ -223,6 +232,34 @@ class _DeletePushDraftArgs(BaseModel):
     draft_id: uuid.UUID = Field(description="UUID of the push draft to delete.")
 
 
+class _SendPushDraftArgs(BaseModel):
+    draft_id: uuid.UUID = Field(description="UUID of the saved push notification draft to send.")
+    confirm: bool = Field(
+        default=False,
+        description=(
+            "Must be true. Set it only after the user has explicitly approved sending this "
+            "draft to its full audience; a sent push cannot be recalled or re-sent."
+        ),
+    )
+
+
+class _SendPushTestArgs(BaseModel):
+    user_id: uuid.UUID = Field(description="UUID of the single Kida user whose devices receive the test push.")
+    draft_id: uuid.UUID | None = Field(
+        default=None,
+        description="Optional saved push draft UUID to preview. If omitted, provide title + message.",
+    )
+    title: str | None = Field(default=None, max_length=200)
+    message: str | None = Field(default=None, max_length=2000)
+    image_url: str | None = Field(default=None, max_length=1000)
+    data: dict[str, Any] | None = None
+
+    @field_validator("image_url", mode="before")
+    @classmethod
+    def validate_image_url(cls, value):
+        return _normalize_image_url(value)
+
+
 def _tool_spec(name: str, description: str, model: type[BaseModel]) -> dict:
     return {
         "name": name,
@@ -306,6 +343,20 @@ TOOLS: list[dict] = [
         "delete_push_draft",
         "Delete an unwanted push notification draft. Already-sent push notifications cannot be deleted.",
         _DeletePushDraftArgs,
+    ),
+    _tool_spec(
+        "send_push_test",
+        "Send a single test push notification to one user's devices (from a saved draft_id or an ad-hoc "
+        "title + message). Does not mark any draft as sent and never reaches other users.",
+        _SendPushTestArgs,
+    ),
+    _tool_spec(
+        "send_push_draft",
+        "Send a saved push notification draft to its audience via OneSignal (target_type broadcast = every "
+        "subscribed device, segment, user, or users) and mark it sent. Requires confirm: true, which you "
+        "may set only after the user explicitly approves this send. Irreversible: a sent push cannot be "
+        "recalled, edited, or re-sent.",
+        _SendPushDraftArgs,
     ),
 ]
 
@@ -531,6 +582,58 @@ async def _execute_tool(
         args = _DeletePushDraftArgs.model_validate(arguments)
         await push_broadcast_service.delete_draft(db, args.draft_id)
         return {"deleted": True, "draft_id": str(args.draft_id)}
+
+    if name == "send_push_test":
+        args = _SendPushTestArgs.model_validate(arguments)
+        if args.draft_id is not None:
+            draft = await push_broadcast_service.get_broadcast(db, args.draft_id)
+            title, message = draft.title, draft.message
+            image_url, data = draft.image_url, draft.data
+        else:
+            title, message = args.title, args.message
+            image_url, data = args.image_url, args.data
+        if not (title or "").strip() or not (message or "").strip():
+            raise AppError("title and message are required for a test push", status_code=422)
+
+        user = await db.get(User, args.user_id)
+        if user is None:
+            raise NotFoundError("User not found")
+        subscription_id = user.onesignal_player_id
+        # Release the DB connection before the network call to OneSignal.
+        await db.commit()
+        result = await onesignal_service.send_to_user(
+            str(user.id),
+            title=f"[Test] {title}",
+            message=message,
+            data=data,
+            image_url=image_url,
+            subscription_id=subscription_id,
+        )
+        if result["unreachable"]:
+            raise NotFoundError("User has no device subscribed to push")
+        return {
+            "sent_to_user_id": str(args.user_id),
+            "title": f"[Test] {title}",
+            "message": message,
+            "draft_id": str(args.draft_id) if args.draft_id else None,
+        }
+
+    if name == "send_push_draft":
+        args = _SendPushDraftArgs.model_validate(arguments)
+        if not args.confirm:
+            raise AppError(
+                "Sending a push notification is irreversible. Ask the user to approve sending this "
+                "draft, then call send_push_draft again with confirm: true.",
+                status_code=422,
+            )
+        row, unreachable = await push_broadcast_service.send_draft(db, args.draft_id)
+        result: dict[str, Any] = {
+            "broadcast": _dump_push_broadcast(row),
+            "message": "Push notification sent",
+        }
+        if unreachable:
+            result["unreachable_user_ids"] = unreachable
+        return result
 
     raise KeyError(name)
 
